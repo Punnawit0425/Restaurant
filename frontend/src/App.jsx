@@ -4,7 +4,17 @@ import StaffView from './components/StaffView';
 import OwnerView from './components/OwnerView';
 import InventoryView from './components/InventoryView';
 import LoginPage from './components/LoginPage';
-import { fetchState, saveResource, saveOrdersDelta, subscribeToState, login, claimAccount, setAuthToken } from './api';
+import {
+  fetchState,
+  saveResource,
+  saveOrdersDelta,
+  subscribeToState,
+  login,
+  claimAccount,
+  setAuthToken,
+  savedSession,
+  fetchSession,
+} from './api';
 import { shiftNow } from './shift';
 import { normalizeGroupStore } from './menu-groups';
 import {
@@ -114,10 +124,14 @@ const DEFAULT_SETTINGS = {
   promptpayId: ''
 };
 
-// There is deliberately no readSession() here. A login is never written to
-// disk (see api.js): every fresh page load starts signed out, for staff and
-// owner alike, so opening the link on the till hands over the login page rather
-// than yesterday's back office.
+// A login lives in this tab's sessionStorage (see api.js): a reload resumes it,
+// but a new tab or a reopened browser starts signed out, so opening the link on
+// the till hands over the login page rather than yesterday's back office.
+
+// The panel and home shop a signed-in account lands on. Anything the server
+// does not name as owner/inventory is plain staff, and only 'night' is night.
+const panelFor = (r) => (['owner', 'inventory'].includes(r) ? r : 'staff');
+const shopFor = (shop) => (shop === 'night' ? 'night' : 'day');
 
 // A customer arrives via a table link. Four URL shapes are accepted:
 //   ?table=N       → table N, shift decided by the Bangkok clock (shiftNow())
@@ -177,8 +191,20 @@ function changedBills(prev, next) {
   });
 }
 
+// A seated tab (one that scanned a table QR) is a customer tab, even when it was
+// signed in as staff before that scan. Drop its staff session here, at module
+// load, so it is gone before App first renders: the state fetch and the live
+// stream are opened by effects that run before any effect inside App could
+// clear it, and would otherwise hand the diner's tab back-office access.
+if (readSeating()) setAuthToken(null);
+
 function App() {
+  // The staff session this tab held before a reload, read once. A seated tab
+  // never has one (see above); the check stays for storage that failed to clear.
+  const [restoredSession] = useState(() => (readSeating() ? null : savedSession()));
   const [theme, setTheme] = useState(() => {
+    // A resumed staff/owner session rides the Bangkok clock, as at login.
+    if (restoredSession) return shiftNow();
     // A customer arriving via a table QR is pinned to their shift from the very
     // first frame — so a day diner never flashes the night palette (or vice-
     // versa) from a stale saved theme. An explicit ?table-day / ?table-night
@@ -189,9 +215,8 @@ function App() {
   });
   // The active screen. Access is decided up-front, not switchable at will:
   //   • a table QR (…?table=N) is the ONLY way to become a 'customer';
-  //   • everyone else lands on the 'login' page — including a staff member or
-  //     owner who was signed in a moment ago, because a session lives only as
-  //     long as the page does.
+  //   • a staff member or owner who reloads goes straight back to their panel;
+  //   • everyone else lands on the 'login' page.
   // This is what keeps each role boxed into its own view — there is no dropdown
   // to hop between them anymore.
   //
@@ -199,7 +224,10 @@ function App() {
   // — that is what lets the QR link be wiped from the URL without a reload
   // dropping the diner back onto the login page. Diners are unaffected by the
   // no-remembered-login rule: they never sign in at all.
-  const [role, setRole] = useState(() => (readSeating() ? 'customer' : 'login'));
+  const [role, setRole] = useState(() => {
+    if (readSeating()) return 'customer';
+    return restoredSession ? panelFor(restoredSession.role) : 'login';
+  });
   const [tableNo, setTableNo] = useState(() => {
     const seating = readSeating();
     // A phone that was re-seated resumes at its new table straight away, so a
@@ -348,11 +376,11 @@ function App() {
   const [cart, setCart] = useState([]);
   // Who is signed in on this page, and their access level ('owner' | 'staff' |
   // 'inventory')
-  // and home shop ('day' | 'night'). All three start empty on every load —
-  // nothing is restored, because nothing is stored.
-  const [activeStaffUser, setActiveStaffUser] = useState(null);
-  const [activeRole, setActiveRole] = useState(null);
-  const [activeShop, setActiveShop] = useState(null);
+  // and home shop ('day' | 'night'). Empty unless a reload is resuming this
+  // tab's session.
+  const [activeStaffUser, setActiveStaffUser] = useState(() => restoredSession?.user ?? null);
+  const [activeRole, setActiveRole] = useState(() => (restoredSession ? panelFor(restoredSession.role) : null));
+  const [activeShop, setActiveShop] = useState(() => (restoredSession ? shopFor(restoredSession.shop) : null));
   const [toast, setToast] = useState({ show: false, message: '' });
   const [showPwaModal, setShowPwaModal] = useState(false);
   // Whether the header's profile chip (พนักงาน / ผู้บริหาร) has its menu open.
@@ -589,15 +617,15 @@ function App() {
   // and vice-versa. Shared by an ordinary login and by claiming a password-less
   // account, which signs in the moment the password is chosen.
   //
-  // The token stays in memory (api.js put it there); nothing is written to disk,
-  // so this session ends with the page.
+  // api.js has already kept the token in this tab's sessionStorage, so a reload
+  // resumes here (see the effect below) and closing the tab ends it.
   const landSession = ({ user: u, name, role: r, shop }) => {
     // Whatever this tab was before, it is a back-office tab now: drop any seat
     // left over from a QR scan so a reload doesn't hand it back to the diner's
     // menu.
     clearSeat();
-    const landRole = ['owner', 'inventory'].includes(r) ? r : 'staff';
-    const landShop = shop === 'night' ? 'night' : 'day';
+    const landRole = panelFor(r);
+    const landShop = shopFor(shop);
     setActiveStaffUser(u);
     setActiveRole(landRole);
     setActiveShop(landShop);
@@ -608,6 +636,27 @@ function App() {
     setRole(landRole);
     showToast(`${name} เข้าสู่ระบบสำเร็จ`);
   };
+
+  // A reload resumed this tab's session from storage on the first frame; now ask
+  // the server whether it still stands. An expired token, or an account deleted
+  // since, signs out. A role or shop changed since login moves the tab to the
+  // panel the account has now. If the server cannot be reached, the session is
+  // kept and the next write's 401 (if any) will sign out instead.
+  useEffect(() => {
+    if (!restoredSession) return;
+    fetchSession()
+      .then((profile) => {
+        const panel = panelFor(profile.role);
+        setActiveStaffUser(profile.user);
+        setActiveRole(panel);
+        setActiveShop(shopFor(profile.shop));
+        setRole(panel);
+      })
+      .catch((err) => {
+        if (err.status === 401) handleSessionExpired();
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Called by the login page. The backend verifies the password against a hashed
   // store and returns the account's role/shop. Rejects (re-throws) so the login
@@ -840,7 +889,7 @@ function App() {
           {role !== 'login' && loadState === 'loading' && (
             <div className="py-16 text-center space-y-3 font-thai">
               <div className="w-8 h-8 mx-auto rounded-full border-2 border-[#A9713D]/25 border-t-[#A9713D] animate-spin" />
-              <p className="text-xs text-neutral-400 font-medium">กำลังโหลดเมนูจาก Google Sheets...</p>
+              <p className="text-xs text-neutral-400 font-medium">กำลังโหลดเมนู...</p>
             </div>
           )}
 

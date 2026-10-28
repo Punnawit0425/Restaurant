@@ -206,11 +206,11 @@ export default function LoginPage({ onLogin, onClaimAccount, settings }) {
             </p>
           </div>
 
-          {/* No "remember me": the session is never saved to this device, so
-              closing or reloading the page signs out. Said plainly here, or the
-              next visit reads as the app having lost the login. */}
+          {/* No "remember me": the session lives only as long as this tab, so a
+              reload keeps it but closing the tab signs out. Said plainly here,
+              or the next visit reads as the app having lost the login. */}
           <p className="text-[10px] text-neutral-400 text-center leading-relaxed">
-            ระบบไม่จดจำการเข้าสู่ระบบ — ต้องลงชื่อเข้าใช้ใหม่ทุกครั้งที่เปิดหน้านี้
+            รีเฟรชหน้าได้โดยไม่ต้องเข้าสู่ระบบใหม่ — ปิดแท็บแล้วต้องลงชื่อเข้าใช้อีกครั้ง
           </p>
 
           {error && (

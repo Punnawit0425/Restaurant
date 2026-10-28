@@ -10,11 +10,37 @@
 // The staff session token issued by POST /api/login. Writes to protected
 // resources send it as a Bearer token.
 //
-// IN MEMORY ONLY, on purpose. Nothing about a login is written to disk, so
-// closing the tab — or just reloading it — ends the session and the next person
-// to open the link gets the login page. On a till or a phone that lives on the
-// counter all day, a remembered login is a back office anyone can walk up to.
-let authToken = null;
+// Kept in sessionStorage, NOT localStorage: it survives a reload of this tab, so
+// a refresh mid-shift does not throw anyone back to the login page, but it dies
+// with the tab. Closing the tab still signs out, and a new tab or window starts
+// at the login page — on a till or a phone that lives on the counter all day, a
+// login remembered across visits is a back office anyone can walk up to.
+//
+// What is stored is the token plus the profile login() returned, so the app can
+// put the right panel up on the very first frame; App re-checks it against the
+// server (fetchSession) straight after.
+const SESSION_KEY = 'staffSession';
+
+function readStoredSession() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null');
+    return saved && typeof saved.token === 'string' ? saved : null;
+  } catch {
+    // Private-mode browsers can throw on storage access; start signed out then.
+    return null;
+  }
+}
+
+function storeSession(session) {
+  try {
+    if (session) sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    else sessionStorage.removeItem(SESSION_KEY);
+  } catch {
+    // Not persisted; the session still works until the page is reloaded.
+  }
+}
+
+let authToken = readStoredSession()?.token || null;
 
 // A session stored by an older build would otherwise sit in localStorage
 // forever, holding a usable token. Clear it once, on load.
@@ -24,12 +50,46 @@ try {
   // Private-mode browsers can throw on storage access; nothing to clean up then.
 }
 
+// Clearing the token (logout, expiry) also forgets the stored session.
 export function setAuthToken(token) {
   authToken = token || null;
+  if (!authToken) storeSession(null);
 }
 
 export function getAuthToken() {
   return authToken;
+}
+
+// The session this tab was signed into before a reload: { user, name, role,
+// shop, position } or null. Not verified — see fetchSession.
+export function savedSession() {
+  const saved = readStoredSession();
+  if (!saved) return null;
+  const { token: _unused, ...profile } = saved;
+  return profile;
+}
+
+// Ask the server whether the stored token is still good. Resolves with the
+// account's current profile; rejects with { status: 401 } when it is not (the
+// caller signs out), or another status / 0 when the server could not answer
+// (the caller keeps the session and lets the next write decide).
+export async function fetchSession() {
+  let res;
+  try {
+    res = await fetch('/api/session', { headers: { Authorization: `Bearer ${authToken}` } });
+  } catch {
+    throw Object.assign(new Error('Network error'), { status: 0 });
+  }
+  if (!res.ok) throw Object.assign(new Error('Session check failed'), { status: res.status });
+  const profile = await res.json();
+  storeSession({ ...profile, token: authToken });
+  return profile;
+}
+
+function keepSession(data) {
+  setAuthToken(data.token);
+  const { mustSetPassword: _unused, ...session } = data;
+  storeSession(session);
 }
 
 // Log in as a staff member. Returns { token, user, name } on success; throws
@@ -48,7 +108,7 @@ export async function login(user, pass) {
   if (!res.ok) {
     throw new Error(data.error || 'เข้าสู่ระบบไม่สำเร็จ');
   }
-  if (data.token) setAuthToken(data.token);
+  if (data.token) keepSession(data);
   return data;
 }
 
@@ -65,7 +125,7 @@ export async function claimAccount(user, pass) {
   if (!res.ok) {
     throw new Error(data.error || 'ตั้งรหัสผ่านไม่สำเร็จ');
   }
-  setAuthToken(data.token);
+  keepSession(data);
   return data;
 }
 

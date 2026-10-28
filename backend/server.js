@@ -756,6 +756,21 @@ app.post('/api/login', (req, res) => {
   res.json(sessionFor(account));
 });
 
+// Resume a session after a page reload. The browser keeps the token for the life
+// of the tab (see api.js); on load it asks here whether that token still works
+// and gets back the account as it is NOW — an account deleted or re-roled since
+// the token was signed must not be restored with its old access. The same token
+// stays in use, so a reload never extends a session past its original expiry.
+app.get('/api/session', (req, res) => {
+  const session = getSession(req);
+  const account = session && (state.staff || []).find((s) => s.user === session.user);
+  if (!account) {
+    return res.status(401).json({ error: 'Authentication required' });
+  }
+  const { token: _unused, ...profile } = sessionFor(account);
+  res.json(profile);
+});
+
 // Claim a password-less account by choosing its password — the second half of
 // the flow above, and the ONLY way an account with no hash becomes usable.
 //
