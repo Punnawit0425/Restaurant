@@ -2,6 +2,7 @@ import React from 'react';
 import { ReceiptText } from 'lucide-react';
 import {
   itemRound,
+  roundTimes,
   itemStatus,
   isDiscountItem,
   singleRoundBase,
@@ -123,7 +124,12 @@ export default function OwnerBills({ orders = [] }) {
 
               <div className="space-y-1.5 py-1">
                 {order.items.map((item, idx) => {
-                  const showRoundDivider = idx > 0 && itemRound(item) !== itemRound(order.items[idx - 1]);
+                  // Each round labelled with when it was ordered — round 1 too,
+                  // once the bill has more than one (see StaffView).
+                  const showRoundDivider = idx === 0
+                    ? order.items.some((it) => !isDiscountItem(it) && itemRound(it) > 1)
+                    : itemRound(item) !== itemRound(order.items[idx - 1]);
+                  const roundTime = showRoundDivider && roundTimes(order)[itemRound(item)];
                   if (isDiscountItem(item)) {
                     return (
                       <div
@@ -143,7 +149,8 @@ export default function OwnerBills({ orders = [] }) {
                       {showRoundDivider && (
                         <div className="flex items-center gap-2 pt-1 text-[9px] text-neutral-400 font-semibold">
                           <span className="h-px flex-1 bg-neutral-200" />
-                          สั่งเพิ่ม · รอบที่ {itemRound(item)}
+                          {itemRound(item) > 1 ? 'สั่งเพิ่ม · ' : ''}รอบที่ {itemRound(item)}
+                          {roundTime && ` · ${roundTime} น.`}
                           <span className="h-px flex-1 bg-neutral-200" />
                         </div>
                       )}

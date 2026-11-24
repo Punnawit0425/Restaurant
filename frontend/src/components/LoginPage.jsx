@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { LogIn, User, Lock, Loader2, KeyRound, ArrowLeft } from 'lucide-react';
+import { LogIn, User, Lock, Loader2, KeyRound, ArrowLeft, Hash } from 'lucide-react';
 import logoImg from '../assets/logo.jpg';
 
 // ---------------------------------------------------------------------------
@@ -15,6 +15,8 @@ import logoImg from '../assets/logo.jpg';
 // the person it belongs to chooses one the first time they sign in: `onLogin`
 // resolves with { mustSetPassword } instead of a session, and this screen turns
 // into "ตั้งรหัสผ่านของคุณ". `onClaimAccount` saves it and signs them straight in.
+// That step also asks for the account's ไอดีพนักงาน (the 4 digits the owner gave
+// with the username), so knowing a username is not enough to take the account.
 // ---------------------------------------------------------------------------
 export default function LoginPage({ onLogin, onClaimAccount, settings }) {
   const [user, setUser] = useState('');
@@ -27,9 +29,11 @@ export default function LoginPage({ onLogin, onClaimAccount, settings }) {
   const [claiming, setClaiming] = useState(null);
   const [newPass, setNewPass] = useState('');
   const [confirmPass, setConfirmPass] = useState('');
+  const [staffPin, setStaffPin] = useState('');
 
   const backToLogin = () => {
     setClaiming(null);
+    setStaffPin('');
     setNewPass('');
     setConfirmPass('');
     setError('');
@@ -59,12 +63,13 @@ export default function LoginPage({ onLogin, onClaimAccount, settings }) {
   const submitNewPassword = async (e) => {
     e.preventDefault();
     if (busy) return;
+    if (!/^\d{4}$/.test(staffPin)) return setError('ไอดีพนักงานต้องเป็นตัวเลข 4 หลัก');
     if (newPass.length < 4) return setError('รหัสผ่านต้องยาวอย่างน้อย 4 ตัวอักษร');
     if (newPass !== confirmPass) return setError('รหัสผ่านทั้งสองช่องไม่ตรงกัน');
     setError('');
     setBusy(true);
     try {
-      await onClaimAccount(claiming.user, newPass);
+      await onClaimAccount(claiming.user, newPass, staffPin);
     } catch (err) {
       setError(err?.message || 'ตั้งรหัสผ่านไม่สำเร็จ');
       setBusy(false);
@@ -107,6 +112,25 @@ export default function LoginPage({ onLogin, onClaimAccount, settings }) {
             </div>
 
             <div>
+              <label className="block font-bold text-neutral-500 text-xs mb-1">ไอดีพนักงาน (4 หลัก จากเจ้าของร้าน)</label>
+              <div className="relative">
+                <Hash className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" />
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  maxLength={4}
+                  value={staffPin}
+                  onChange={(e) => setStaffPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                  autoFocus
+                  className="w-full border rounded-xl py-3 pl-9 pr-3 bg-admin-field focus:ring-2 focus:ring-amber-500 focus:outline-none text-sm tracking-widest"
+                  placeholder="••••"
+                  required
+                />
+              </div>
+            </div>
+
+            <div>
               <label className="block font-bold text-neutral-500 text-xs mb-1">รหัสผ่านใหม่</label>
               <div className="relative">
                 <Lock className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" />
@@ -114,7 +138,6 @@ export default function LoginPage({ onLogin, onClaimAccount, settings }) {
                   type="password"
                   value={newPass}
                   onChange={(e) => setNewPass(e.target.value)}
-                  autoFocus
                   className="w-full border rounded-xl py-3 pl-9 pr-3 bg-admin-field focus:ring-2 focus:ring-amber-500 focus:outline-none text-sm"
                   placeholder="อย่างน้อย 4 ตัวอักษร"
                   required

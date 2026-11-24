@@ -2,9 +2,9 @@ import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { extrasFor, defaultChoices, choicesCost } from '../menu-groups';
 import { searchMenu, SHIFT_LABELS, GROUP_LABELS } from '../menu-search';
-import { shiftNow, workdayKey } from '../shift';
+import { shiftNow, shiftFromDate, workdayKey } from '../shift';
 import { generateInvoiceNo, generateOrderNo } from '../invoice';
-import { mergeOrder, absorbBill, combineLines, itemRound, itemStatus, statusFlowFor, deriveBillStatus, ITEM_STATUS_LABELS, ITEM_STATUS_COLORS, stampKitchenFields, checkoutStage, unservedItems, CHECKOUT_TYPE_LABELS, PAY_METHOD_LABELS, GRAB_TABLE, TAKEAWAY_TABLE, singleRoundBase, nextSingleRoundTable, tableLabel, isDiscountItem, billDiscount, discountBase, discountAmount, discountSpec, discountLabel, withDiscount } from '../orders';
+import { mergeOrder, absorbBill, combineLines, itemRound, roundTimes, itemStatus, statusFlowFor, deriveBillStatus, ITEM_STATUS_LABELS, ITEM_STATUS_COLORS, stampKitchenFields, checkoutStage, unservedItems, CHECKOUT_TYPE_LABELS, PAY_METHOD_LABELS, GRAB_TABLE, TAKEAWAY_TABLE, singleRoundBase, nextSingleRoundTable, tableLabel, isDiscountItem, billDiscount, discountBase, discountAmount, discountSpec, discountLabel, withDiscount } from '../orders';
 import KitchenBoard from './KitchenBoard';
 import PinGate from './PinGate';
 import { fetchStockItems, adjustStockItem, consumeStockByName, resolveImageUrl } from '../api';
@@ -387,17 +387,27 @@ function StaffView({
   // bills. billIds arrive oldest-first so running invoice numbers stay
   // chronological; numbers are built up on a working copy so bill #2 counts
   // bill #1 and each gets a distinct, sequential number.
+  //
+  // The shift is cut HERE, at เช็กบิล: a table that ordered its first round at
+  // 10:00 and pays at 20:00 is the night shop's takings, so the bill is
+  // re-stamped with the shift it was paid in — the D/N in its invoice number
+  // included. That is also the moment the money is counted on (orderDateKey in
+  // stats.js reads paidAt), so the day and the shift now agree. The shift it
+  // opened in is kept as `openedType`.
   const settleBills = (billIds, table, payMethod) => {
     const paidAt = Date.now();
+    const paidShift = shiftFromDate(new Date(paidAt));
     setOrders(prev => {
       const working = [...prev];
       for (const id of billIds) {
         const idx = working.findIndex(o => o.id === id);
         if (idx === -1) continue;
-        const invoiceNo = working[idx].invoiceNo || generateInvoiceNo(working[idx], working);
+        const bill = working[idx];
+        const restamped = { ...bill, openedType: bill.openedType || bill.type, type: paidShift };
+        const invoiceNo = bill.invoiceNo || generateInvoiceNo(restamped, working, new Date(paidAt));
         // The bill is settled: stamp it paid + the money actually received, and
         // clear the checkout stage so it reads as a clean paid record.
-        working[idx] = { ...working[idx], invoiceNo, status: 'paid', paidAt, payMethod, checkout: null };
+        working[idx] = { ...restamped, invoiceNo, status: 'paid', paidAt, payMethod, checkout: null };
       }
       return working;
     });
@@ -1408,10 +1418,13 @@ function StaffView({
             {/* One unified board — day and night orders together (the shift
                 split was removed). Tabs below screen by status only. */}
             <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-none">
+              {/* The board holds open bills plus today's (the server pushes no
+                  older ones), so the history tabs say "วันนี้". Older bills
+                  are in the owner's บิล tab. */}
               {[
                 { k: 'active', l: 'กำลังทำงาน (ค้างชำระ)' },
-                { k: 'paid', l: 'ชำระเงินแล้ว' },
-                { k: 'all', l: 'ทั้งหมด' }
+                { k: 'paid', l: 'ชำระเงินแล้ว (วันนี้)' },
+                { k: 'all', l: 'ทั้งหมด (วันนี้)' }
               ].map(f => (
                 <button
                   key={f.k}
@@ -1487,8 +1500,14 @@ function StaffView({
 
                     <div className="space-y-1.5 py-1">
                       {order.items.map((item, idx) => {
-                        // Divider between ordering rounds merged into this bill.
-                        const showRoundDivider = idx > 0 && itemRound(item) !== itemRound(order.items[idx - 1]);
+                        // Divider between ordering rounds merged into this bill,
+                        // each with the time it was ordered (the footer only
+                        // shows the latest). A bill with several rounds also
+                        // labels round 1, so its time is on the card too.
+                        const showRoundDivider = idx === 0
+                          ? order.items.some(it => !isDiscountItem(it) && itemRound(it) > 1)
+                          : itemRound(item) !== itemRound(order.items[idx - 1]);
+                        const roundTime = showRoundDivider && roundTimes(order)[itemRound(item)];
                         // A discount is a bill line, not a dish: it gets no
                         // quantity, no kitchen steps and its own colour, so it
                         // never reads as something waiting to be cooked.
@@ -1514,7 +1533,8 @@ function StaffView({
                             {showRoundDivider && (
                               <div className="flex items-center gap-2 pt-1 text-[9px] text-neutral-400 font-semibold">
                                 <span className="h-px flex-1 bg-neutral-200" />
-                                สั่งเพิ่ม · รอบที่ {itemRound(item)}
+                                {itemRound(item) > 1 ? 'สั่งเพิ่ม · ' : ''}รอบที่ {itemRound(item)}
+                                {roundTime && ` · ${roundTime} น.`}
                                 <span className="h-px flex-1 bg-neutral-200" />
                               </div>
                             )}

@@ -181,17 +181,26 @@ export function reconcileCustomerBill(stored, incoming, cleanLine = (it) => it, 
 //     be able to delete a table that sat down after its last update. The only
 //     way a bill legitimately leaves the array is รวมบิล (absorbBill), which
 //     names it in the surviving bill's `absorbedIds`;
-//   * an open bill cannot lose a round the writer never saw (see above).
+//   * an open bill cannot lose a round the writer never saw (see above);
+//   * a bill keeps the #number the server gave it. The server renumbers every
+//     new bill (orderNumberer), and a tab that edits the bill again before that
+//     push reaches it still holds the number it proposed — taking that back
+//     would undo the renumbering and could leave two bills with one number.
+//     Nothing on a screen changes `no` after a bill is created.
 export function reconcileStaffOrdersWrite(next, prev) {
   const storedById = new Map(prev.filter((o) => o?.id).map((o) => [o.id, o]));
   const absorbed = new Set(next.flatMap((o) => (Array.isArray(o?.absorbedIds) ? o.absorbedIds : [])));
   const written = new Set();
+  // A bill the server has never seen is new, and takes its #number from here.
+  const numberNew = orderNumberer(prev);
 
   const orders = next.map((o) => {
     if (!o?.id) return o;
     written.add(o.id);
     const stored = storedById.get(o.id);
-    return stored ? reconcileStaffBill(stored, o) : withRoundKeys(o);
+    if (!stored) return withRoundKeys(numberNew(o));
+    const bill = reconcileStaffBill(stored, o);
+    return stored.no && bill.no !== stored.no ? { ...bill, no: stored.no } : bill;
   });
 
   const kept = prev.filter((o) => o?.id && !written.has(o.id) && !absorbed.has(o.id));
@@ -223,15 +232,24 @@ const BKK_DATE = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Bangkok', ye
 
 const channelOf = (table) => String(table ?? '').split('#')[0].trim();
 
+// The shift a bill OPENED in. A settled bill's `type` is the shift it was paid
+// in, with the original kept as `openedType` (openingShift in
+// frontend/src/shift.js) — the run is counted from when bills started.
 function shiftOf(order) {
+  if (order?.openedType === 'day' || order?.openedType === 'night') return order.openedType;
   if (order?.type === 'day' || order?.type === 'night') return order.type;
   const hour = Number(BKK_HOUR.format(new Date(order?.createdAt || Date.now())));
   return hour >= DAY_START_HOUR && hour < DAY_END_HOUR ? 'day' : 'night';
 }
 
-function workdayOf(order) {
-  const ms = Number(order?.createdAt) || Date.now();
+// The working day (06:00 → 06:00 Bangkok) a moment falls on, as 'YYYY-MM-DD'.
+// Same rule as workdayKey in frontend/src/shift.js.
+function workdayAt(ms) {
   return BKK_DATE.format(new Date(ms - DAY_START_HOUR * 60 * 60 * 1000));
+}
+
+function workdayOf(order) {
+  return workdayAt(Number(order?.createdAt) || Date.now());
 }
 
 // Give each new takeaway bill in `added` the next free number after everything
@@ -264,4 +282,138 @@ export function numberTakeawayOrders(added, existing) {
 export function dropAbsorbed(orders) {
   const absorbed = new Set(orders.flatMap((o) => (Array.isArray(o?.absorbedIds) ? o.absorbedIds : [])));
   return absorbed.size ? orders.filter((o) => !absorbed.has(o?.id)) : orders;
+}
+
+// ---------------------------------------------------------------------------
+// Boot: Postgres and data.json, put back together
+// ---------------------------------------------------------------------------
+// Postgres is the source of truth on boot, but it trails data.json by a moment:
+// a bill is written to the file first and mirrored to the database after. A
+// redeploy that stops the server inside that moment left the newer copy only in
+// the file, and taking Postgres wholesale on the next boot threw it away.
+//
+//   * `pendingIds` — the bills the last run wrote into data.json as not yet in
+//     Postgres (flushOnExit in server.js). The file's copy wins for those.
+//   * A bill the file has and Postgres lacks entirely is newer by definition —
+//     Postgres never deletes a row — so it is kept too.
+//
+// Everything else is Postgres's copy. Returns the merged array and how many
+// bills came from the file, so boot can log it and save them up.
+export function mergeBootOrders(dbOrders, fileOrders, pendingIds = new Set()) {
+  const file = (fileOrders || []).filter((o) => o?.id != null);
+  const fileById = new Map(file.map((o) => [String(o.id), o]));
+  const dbIds = new Set();
+  let restored = 0;
+  const merged = (dbOrders || []).map((o) => {
+    const id = String(o?.id);
+    dbIds.add(id);
+    if (pendingIds.has(id) && fileById.has(id)) {
+      restored += 1;
+      return fileById.get(id);
+    }
+    return o;
+  });
+  const missing = file.filter((o) => !dbIds.has(String(o.id)));
+  restored += missing.length;
+  return { orders: dropAbsorbed([...merged, ...missing]), restored };
+}
+
+// ---------------------------------------------------------------------------
+// The live slice — what every screen is pushed
+// ---------------------------------------------------------------------------
+// `orders` keeps every bill the shop has ever taken, and it used to go out
+// whole on every push: by November that was ~2,000 bills, ~4 MB, sent to every
+// open screen after every tap — gigabytes a day over the shop's internet, and
+// enough on a busy evening to stall the kitchen board. It also handed the whole
+// sales history to anyone holding the public URL.
+//
+// So pushes carry only the bills a working screen acts on: every open bill,
+// plus anything opened or settled during the current working day (today's
+// paid bills are what the invoice counter, the customer's "bill settled"
+// screen and the staff ชำระแล้ว tab read). Reports that need the past fetch it
+// separately (GET /api/orders/history). Nothing is deleted — the server keeps
+// the full array, data.json and Postgres alike.
+export function isLiveOrder(order, today = workdayAt(Date.now())) {
+  if (!order || typeof order !== 'object') return false;
+  if (!isClosed(order)) return true;
+  if (Number(order.createdAt) && workdayAt(Number(order.createdAt)) === today) return true;
+  if (Number(order.paidAt) && workdayAt(Number(order.paidAt)) === today) return true;
+  return false;
+}
+
+export function liveOrders(orders, now = Date.now()) {
+  const today = workdayAt(now);
+  return (orders || []).filter((o) => isLiveOrder(o, today));
+}
+
+// ---------------------------------------------------------------------------
+// #69_0741 — the server has the last word on the bill number too
+// ---------------------------------------------------------------------------
+// The number counts every bill of the พ.ศ. year (generateOrderNo in
+// frontend/src/invoice.js), which a screen holding only the live slice cannot
+// do. The screen still proposes one (from `orderNoCounts`, below) so it can show
+// it at once; the server renumbers every new bill against the full array, which
+// also settles two screens that picked the same number in the same second.
+
+// The 2-digit พ.ศ. year of a moment's working day — beYear in invoice.js.
+function beYearAt(ms) {
+  return String(Number(workdayAt(ms).slice(0, 4)) + 543).slice(-2);
+}
+
+// Which year a bill counts against — orderBeYear in invoice.js.
+function orderBeYear(order) {
+  if (Number(order?.createdAt)) return beYearAt(Number(order.createdAt));
+  const m = /^#(\d{2})_/.exec(order?.no || '');
+  return m ? m[1] : null;
+}
+
+// How many numbers each year has used: { '69': 741 }. The count of the year's
+// bills (the client's rule), or the highest number actually issued if that is
+// larger, so a gap can never hand out a number twice.
+export function orderNoCounts(orders) {
+  const count = {};
+  const highest = {};
+  for (const o of orders || []) {
+    const yy = orderBeYear(o);
+    if (!yy) continue;
+    count[yy] = (count[yy] || 0) + 1;
+    const m = /^#(\d{2})_(\d+)$/.exec(o?.no || '');
+    if (m && m[1] === yy) highest[yy] = Math.max(highest[yy] || 0, Number(m[2]));
+  }
+  const used = {};
+  for (const yy of Object.keys(count)) used[yy] = Math.max(count[yy], highest[yy] || 0);
+  return used;
+}
+
+// A function that numbers new bills one after another, continuing from
+// `existing`. Each call takes the next number of that bill's year.
+export function orderNumberer(existing) {
+  const used = orderNoCounts(existing);
+  return (order) => {
+    const yy = orderBeYear(order) || beYearAt(Date.now());
+    used[yy] = (used[yy] || 0) + 1;
+    return { ...order, no: `#${yy}_${String(used[yy]).padStart(4, '0')}` };
+  };
+}
+
+// ---------------------------------------------------------------------------
+// What a diner's phone (or anyone without a login) sees of a bill
+// ---------------------------------------------------------------------------
+// Three fields on a bill name a member of staff: `by` ('พนักงาน:peet' on a bill
+// staff opened), `printedBy` (who signed the printed slip) and `by` on a ส่วนลด
+// line (who granted it). None of them is shown on a customer screen, and a
+// username is half of what claims a password-less account (POST
+// /api/login/claim), so the public view carries none of them. Signed-in screens
+// get the bill as stored. A diner's phone cannot write these fields back either:
+// reconcileCustomerBill keeps the server's copy as the base.
+const CUSTOMER_STAMP = 'ลูกค้าสแกน';
+
+export function publicBill(order) {
+  if (!order || typeof order !== 'object') return order;
+  const { printedBy, ...bill } = order;
+  if (bill.by && bill.by !== CUSTOMER_STAMP) bill.by = 'พนักงาน';
+  if (Array.isArray(bill.items) && bill.items.some((it) => isDiscountItem(it) && it.by)) {
+    bill.items = bill.items.map((it) => (isDiscountItem(it) && it.by ? { ...it, by: '' } : it));
+  }
+  return bill;
 }

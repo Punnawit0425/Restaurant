@@ -114,12 +114,14 @@ export async function login(user, pass) {
 
 // Set the password on an account that has none, and sign in with it. Same
 // response shape as login(). Refused by the server if the account already has a
-// password, so this can never be used to reset somebody else's.
-export async function claimAccount(user, pass) {
+// password, so this can never be used to reset somebody else's. `pin` is the
+// account's ไอดีพนักงาน, which the owner hands out with the username — the server
+// will not let anyone claim an account on its username alone.
+export async function claimAccount(user, pass, pin) {
   const res = await fetch('/api/login/claim', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ user, pass }),
+    body: JSON.stringify({ user, pass, pin }),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -213,6 +215,13 @@ async function authedJson(url, options = {}) {
     throw err;
   }
   return data;
+}
+
+// Every bill ever taken — the pushed state carries only open bills and today's.
+// Owner / ผู้จัดการคลัง only; see GET /api/orders/history and order-history.js.
+export async function fetchOrderHistory() {
+  const data = await authedJson('/api/orders/history');
+  return Array.isArray(data.orders) ? data.orders : [];
 }
 
 // Dropdown values (หมวดหมู่ / ประเภท / หัวข้อ) as they exist in the database.

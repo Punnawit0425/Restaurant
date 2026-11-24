@@ -14,16 +14,37 @@
 // order's shift became the shop clock rather than the menu it was typed from:
 // a table seated at 16:50 that orders another round at 17:10 would no longer
 // match its own open bill, and the party would be handed two. A bill belongs to
-// the shift that OPENED it, and every later round joins it — which is the only
-// way a single bill can work, since one bill cannot pay into two shops.
+// the shift that OPENED it while it is open, and every later round joins it —
+// which is the only way a single bill can work, since one bill cannot pay into
+// two shops. Which shop it pays into is decided when it is settled: settleBills
+// (StaffView) re-stamps it with the shift it was paid in.
 // ---------------------------------------------------------------------------
 
-import { orderShift, workdayKey } from './shift';
+import { openingShift, workdayKey, bangkokClock } from './shift';
 
 // An item with no `round` (placed before this feature, or the very first batch)
 // counts as round 1.
 export function itemRound(item) {
   return item?.round || 1;
+}
+
+// When each round of a bill was ordered, as { round: 'HH:MM' }. The bill's own
+// `time` is only the LATEST round, so this is what lets the ticket show every
+// round's time. A round's time is its earliest `roundAt` — a dish added later
+// through แก้ไขบิล joins the last round with a newer stamp, and must not move
+// when that round was ordered. Round 1 on bills older than `roundAt` falls back
+// to the bill's createdAt; any other round without a stamp gets no time.
+export function roundTimes(order) {
+  const earliest = {};
+  for (const it of order?.items || []) {
+    if (isDiscountItem(it)) continue;
+    const r = itemRound(it);
+    const at = Number(it.roundAt) || (r === 1 ? Number(order.createdAt) : 0);
+    if (at && !(earliest[r] <= at)) earliest[r] = at;
+  }
+  const times = {};
+  for (const r of Object.keys(earliest)) times[r] = bangkokClock(new Date(earliest[r]));
+  return times;
 }
 
 // ---------------------------------------------------------------------------
@@ -71,13 +92,15 @@ export function isNumberedChannel(table) {
 // bills in the same day's history, which is exactly the mix-up this is here to
 // prevent.
 export function nextSingleRoundTable(orders, base, newOrder) {
-  const shift = orderShift(newOrder);
+  // The shift each bill OPENED in: a Grab#3 opened at 16:50 and paid at 17:10
+  // is re-stamped night on payment, but it is still the day side's #3.
+  const shift = openingShift(newOrder);
   const day = workdayKey(newOrder.createdAt ? new Date(newOrder.createdAt) : new Date());
 
   let highest = 0;
   for (const o of orders || []) {
     if (singleRoundBase(o.table) !== base) continue;
-    if (orderShift(o) !== shift) continue;
+    if (openingShift(o) !== shift) continue;
     if (!o.createdAt || workdayKey(new Date(o.createdAt)) !== day) continue;
     // A legacy bill saved as plain 'กลับบ้าน' (before numbering existed) counts
     // as #1, so the next one becomes #2 rather than colliding with it.

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { ShoppingBag, ShoppingBasket, Trash2, X, Plus, Minus, CheckCircle, ArrowUp } from 'lucide-react';
 import { isDrinkItem, extrasFor, defaultChoices, choicesCost } from '../menu-groups';
-import { mergeOrder, itemRound, unservedItems, isDiscountItem, TAKEAWAY_TABLE } from '../orders';
+import { mergeOrder, itemRound, roundTimes, unservedItems, isDiscountItem, TAKEAWAY_TABLE } from '../orders';
 import { shiftNow } from '../shift';
 import { generateOrderNo } from '../invoice';
 import { resolveImageUrl, fetchStockAvailability } from '../api';
@@ -461,14 +461,19 @@ const filteredMenu = menu.filter(item => item.theme === theme || item.theme === 
                     {order.items.map((item, idx) => {
                       // Draw a divider whenever a new ordering round begins, so
                       // "ordered more later" is visually separated from the
-                      // first order on the same ticket.
-                      const showRoundDivider = idx > 0 && itemRound(item) !== itemRound(order.items[idx - 1]);
+                      // first order on the same ticket — each with the time it
+                      // was ordered, round 1 included once there is a round 2.
+                      const showRoundDivider = idx === 0
+                        ? order.items.some(it => !isDiscountItem(it) && itemRound(it) > 1)
+                        : itemRound(item) !== itemRound(order.items[idx - 1]);
+                      const roundTime = showRoundDivider && roundTimes(order)[itemRound(item)];
                       return (
                         <React.Fragment key={idx}>
                           {showRoundDivider && (
                             <div className="flex items-center gap-2 pt-1.5 text-[9px] text-neutral-400 dark:text-[#9B8875] font-semibold">
                               <span className="h-px flex-1 bg-neutral-200 dark:bg-[#4A3A2C]" />
-                              {t('สั่งเพิ่ม · รอบที่', 'Added · round')} {itemRound(item)}
+                              {itemRound(item) > 1 ? t('สั่งเพิ่ม · รอบที่', 'Added · round') : t('รอบที่', 'Round')} {itemRound(item)}
+                              {roundTime && ` · ${roundTime}${t(' น.', '')}`}
                               <span className="h-px flex-1 bg-neutral-200 dark:bg-[#4A3A2C]" />
                             </div>
                           )}

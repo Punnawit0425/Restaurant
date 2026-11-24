@@ -450,7 +450,7 @@ function OwnerView({
     showToast(
       newAcc.pass
         ? `เพิ่มพนักงาน [${newAcc.name}] เข้าระบบแล้ว`
-        : `เพิ่มพนักงาน [${newAcc.name}] แล้ว — ให้ตั้งรหัสผ่านเองตอนเข้าระบบครั้งแรก`
+        : `เพิ่มพนักงาน [${newAcc.name}] แล้ว — แจ้งชื่อผู้ใช้และไอดีพนักงานให้เจ้าตัว เพื่อตั้งรหัสผ่านเองตอนเข้าระบบครั้งแรก`
     );
   };
 
@@ -696,8 +696,13 @@ function OwnerView({
                         {/* An account with no password is not broken — it is
                             waiting for its person to choose one at first login.
                             Say which, so the owner knows nothing is missing. */}
+                        {/* Claiming needs the ไอดีพนักงาน (POST /api/login/claim),
+                            so an account with neither can never be signed into
+                            until the owner sets one of the two. */}
                         {s.hasPass === false
-                          ? <span className="text-amber-600 font-bold font-thai">รอพนักงานตั้งเอง</span>
+                          ? s.hasPin
+                            ? <span className="text-amber-600 font-bold font-thai">รอพนักงานตั้งเอง</span>
+                            : <span className="text-red-500 font-bold font-thai">ตั้งไอดีก่อน พนักงานจึงจะตั้งรหัสเองได้</span>
                           : '••••••'}
                         &bull; ไอดี:{' '}
                         {/* Shown in full: the owner is who hands the codes out and
@@ -822,8 +827,8 @@ function OwnerView({
                   เพื่อบันทึกว่าใครเป็นคนทำ — ห้ามซ้ำกับคนอื่น
                 </p>
                 <p className="text-[10px] text-neutral-400 leading-snug">
-                  เว้นช่องรหัสผ่านว่างไว้ได้ — พนักงานจะถูกให้ตั้งรหัสผ่านเองตอนเข้าสู่ระบบครั้งแรก
-                  (ระหว่างนั้นใครที่รู้ชื่อผู้ใช้ก็เข้าไปตั้งได้ ควรบอกเฉพาะเจ้าตัว)
+                  เว้นช่องรหัสผ่านว่างไว้ได้ — พนักงานจะตั้งรหัสผ่านเองตอนเข้าสู่ระบบครั้งแรก
+                  โดยต้องใส่ชื่อผู้ใช้และไอดีพนักงาน (แจ้งไอดีเฉพาะเจ้าตัว)
                 </p>
                 <button
                   type="submit"

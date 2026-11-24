@@ -81,12 +81,27 @@ function orderBeYear(order) {
   return m ? m[1] : null;
 }
 
+// How many numbers each year has used on the server, e.g. { '69': 741 }. A
+// screen holds only the live slice of bills (today's and open ones), so it
+// cannot count the year by itself; App.jsx keeps this current from every push
+// (`orderNoCounts` in the state). The server renumbers each new bill against
+// its full list anyway, so this only makes the number shown at once the right
+// one.
+let serverOrderNoCounts = {};
+
+export function setOrderNoCounts(counts) {
+  serverOrderNoCounts = counts && typeof counts === 'object' ? counts : {};
+}
+
 // The next '#' for a new bill. Counts the bills already belonging to this พ.ศ.
 // year BY THEIR DATE, not by the shape of their number — so the count carries
 // straight on through the change of scheme instead of restarting at 1, and
-// restarts on its own at the new year.
+// restarts on its own at the new year. Whichever is larger wins: the server's
+// count of the whole year, or the bills this screen holds (which may include
+// one it has just opened and the server has not counted yet).
 export function generateOrderNo(orders, now = new Date()) {
   const yy = beYear(now);
-  const used = (orders || []).reduce((n, o) => (orderBeYear(o) === yy ? n + 1 : n), 0);
+  const local = (orders || []).reduce((n, o) => (orderBeYear(o) === yy ? n + 1 : n), 0);
+  const used = Math.max(local, Number(serverOrderNoCounts[yy]) || 0);
   return `#${yy}_${String(used + 1).padStart(4, '0')}`;
 }

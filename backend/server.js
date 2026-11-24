@@ -52,8 +52,8 @@ import {
   hasAvailableColumn,
 } from './menu-db.js';
 import { buildPresetsFromLegacy, validateAddonPresets } from './addon-presets.js';
-import { ensureOrdersTable, loadOrders, saveOrders } from './orders-db.js';
-import { reconcileCustomerBill, reconcileStaffOrdersWrite, withRoundKeys, dropAbsorbed, numberTakeawayOrders, deriveBillStatus } from './order-merge.js';
+import { ensureOrdersTable, loadOrders, saveOrders, unsavedOrderIds } from './orders-db.js';
+import { reconcileCustomerBill, reconcileStaffOrdersWrite, withRoundKeys, dropAbsorbed, numberTakeawayOrders, deriveBillStatus, liveOrders, orderNoCounts, orderNumberer, publicBill, mergeBootOrders } from './order-merge.js';
 import { OrderRejected, cleanCustomerLine, cleanCustomerOrder, cleanCheckoutRequest } from './customer-orders.js';
 import { fetchStockItems, fetchStockAvailability, createStockItem, adjustStockItem, setStockItemImage, setStockImageByName, deleteStockItemByName, deleteStockItem, restockAll, consumeStockByName, ensureStockHistoryTable, logStockChange, fetchStockHistory } from './stock-db.js';
 import { hashPassword, verifyPassword, isHashed, signToken, verifyToken } from './auth.js';
@@ -67,6 +67,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = process.env.DATA_DIR || __dirname;
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const DATA_FILE = path.join(DATA_DIR, 'data.json');
+const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
 const PORT = process.env.PORT || 3001;
 
@@ -114,17 +115,113 @@ const SERVER_OWNED_RESOURCES = new Set(['workdays', 'payroll']);
 const STAFF_ROLES = ['owner', 'staff', 'inventory'];
 
 // --- Load / persist state ---------------------------------------------------
-let state;
-try {
-  state = JSON.parse(fs.readFileSync(DATA_FILE, 'utf-8'));
-  // Make sure every expected key exists (in case seed.js gained new fields).
-  for (const key of RESOURCES) {
-    if (!(key in state)) state[key] = SEED[key];
+// data.json holds the staff accounts, shop settings, payroll and expenses —
+// things Postgres does not have. Starting from seed.js instead of it would
+// replace every login with the starter accounts in seed.js (admin / 1234 and
+// friends), so that only ever happens on a genuinely new install:
+//
+//   * data.json readable          → use it;
+//   * data.json unreadable        → keep it aside as data.json.corrupt-<time>
+//                                   and restore the newest readable backup;
+//   * data.json missing, backups  → restore the newest readable backup;
+//   * nothing at all, locally     → seed (a fresh clone);
+//   * nothing at all, production  → refuse to start, unless ALLOW_FRESH_START=1.
+//     A production server with no data file has most likely lost its volume
+//     (detached, or DATA_DIR changed), and starting anyway would put the
+//     starter logins on the public URL.
+//   * nothing readable anywhere   → refuse to start, and say what was found.
+//
+// "Readable" means it parses AND carries at least one staff account; a file
+// with none could not be signed into and is no state worth resuming.
+function readStateFile(file) {
+  const parsed = JSON.parse(fs.readFileSync(file, 'utf-8'));
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not a JSON object');
+  if (!Array.isArray(parsed.staff) || !parsed.staff.length) throw new Error('no staff accounts in it');
+  return parsed;
+}
+
+// Backups newest first (their names are ISO timestamps).
+function backupFilesNewestFirst() {
+  try {
+    return fs.readdirSync(BACKUP_DIR)
+      .filter((f) => f.startsWith('data-') && f.endsWith('.json'))
+      .sort()
+      .reverse()
+      .map((f) => path.join(BACKUP_DIR, f));
+  } catch {
+    return [];
   }
-  console.log('[backend] Loaded existing state from data.json');
-} catch {
-  state = structuredClone(SEED);
+}
+
+function restoreNewestBackup() {
+  for (const file of backupFilesNewestFirst()) {
+    try {
+      const restored = readStateFile(file);
+      console.warn(`[backend] Restored state from backup ${path.basename(file)}`);
+      return restored;
+    } catch (err) {
+      console.warn(`[backend] Backup ${path.basename(file)} is unreadable too (${err.message})`);
+    }
+  }
+  return null;
+}
+
+function refuseToStart(reason) {
+  console.error(
+    `[backend] FATAL: ${reason}\n` +
+    '          Not starting: starting from seed.js would replace every staff login\n' +
+    '          with the starter accounts (admin / 1234).\n' +
+    `          Data directory: ${DATA_DIR}`
+  );
+  process.exit(1);
+}
+
+function loadState() {
+  if (fs.existsSync(DATA_FILE)) {
+    try {
+      const loaded = readStateFile(DATA_FILE);
+      console.log('[backend] Loaded existing state from data.json');
+      stateFromDataFile = true;
+      return loaded;
+    } catch (err) {
+      console.error(`[backend] data.json is unreadable (${err.message})`);
+      const aside = `${DATA_FILE}.corrupt-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+      try {
+        fs.copyFileSync(DATA_FILE, aside);
+        console.error(`[backend] Kept the unreadable file as ${path.basename(aside)}`);
+      } catch (copyErr) {
+        console.error(`[backend] Could not keep a copy of the unreadable file: ${copyErr.message}`);
+      }
+      return restoreNewestBackup() || refuseToStart('data.json is unreadable and no backup could be read.');
+    }
+  }
+  const restored = restoreNewestBackup();
+  if (restored) return restored;
+  if (process.env.NODE_ENV === 'production' && process.env.ALLOW_FRESH_START !== '1') {
+    refuseToStart(
+      'no data.json and no backups were found. If this really is a brand-new install, ' +
+      'set ALLOW_FRESH_START=1 for one deploy, change the starter passwords, then remove it.'
+    );
+  }
   console.log('[backend] No data.json found — seeding fresh state');
+  return structuredClone(SEED);
+}
+
+// Whether `state` came from data.json itself rather than a backup or the seed.
+// Only data.json's own `ordersUnsynced` is trusted: a backup can carry an old
+// list, and Postgres may have newer copies of those bills by now.
+let stateFromDataFile = false;
+let state = loadState();
+// The bills the last run stopped before getting into Postgres (flushOnExit).
+// Boot takes data.json's copy of these over the database's (mergeBootOrders).
+// Kept out of `state` so it is neither served nor saved again.
+const pendingDbOrderIds = new Set(
+  stateFromDataFile && Array.isArray(state.ordersUnsynced) ? state.ordersUnsynced.map(String) : []
+);
+delete state.ordersUnsynced;
+// Make sure every expected key exists (in case seed.js gained new fields).
+for (const key of RESOURCES) {
+  if (!(key in state)) state[key] = SEED[key];
 }
 // Open bills carry `roundKeys` so a stale write cannot erase a round it never
 // saw — see order-merge.js.
@@ -211,8 +308,11 @@ ensureAddonPresets();
 // here before it is replaced, so a bad write (e.g. a stale second server
 // instance overwriting good data with an older in-memory copy) is always
 // recoverable: the previous good version is sitting in backend/backups.
-const BACKUP_DIR = path.join(DATA_DIR, 'backups');
-const BACKUP_KEEP = 40; // most recent snapshots to retain; older ones are pruned
+// Most recent snapshots to retain; older ones are pruned. Each one is a full
+// copy of data.json — every order ever taken — so 40 of them (pretty-printed,
+// as they were) had grown to most of the 500 MB Railway volume. 20 compact
+// copies still span the last 20 minutes of saving at one a minute.
+const BACKUP_KEEP = 20;
 fs.mkdirSync(BACKUP_DIR, { recursive: true });
 
 // Copy the current data.json aside, then prune to the newest BACKUP_KEEP files.
@@ -224,8 +324,8 @@ fs.mkdirSync(BACKUP_DIR, { recursive: true });
 // SSD that is invisible; on a network-backed volume it is milliseconds each
 // time, and a single "เสิร์ฟครบทุกจาน" tap fires several writes. Snapshotting on
 // a timer instead keeps the recovery story (the previous good version is still
-// sitting in backups/) and actually makes the retained window LONGER, since 40
-// snapshots now span 40 minutes rather than the last few seconds of traffic.
+// sitting in backups/) and actually makes the retained window LONGER: the
+// snapshots span BACKUP_KEEP minutes rather than the last few seconds of traffic.
 const BACKUP_MIN_INTERVAL_MS = 60_000;
 let lastBackupAt = 0;
 
@@ -252,20 +352,130 @@ function backupCurrentData() {
 // Write to a temp file first, then rename over the real one. rename() is
 // atomic, so a process that dies mid-write leaves data.json either fully old or
 // fully new — never the half-written file that JSON.parse rejects on the next
-// boot (which silently reseeds and loses the day's orders).
+// boot.
+//
+// ONE write at a time. Every write used the same temp file, so two saves that
+// overlapped (one tap fires several, and boot saves as the orders arrive from
+// Postgres) were writing into that file together — which can leave a mix of
+// the two, an unreadable data.json, behind. Production logged the tell-tale
+// "Failed to replace data.json: ENOENT" (the second rename finding the temp
+// file already moved) several times a day. Now a save asked for while one is
+// running only marks the state dirty, and a single follow-up save writes the
+// newest state once the running one finishes.
+//
+// Compact JSON: the file holds every order ever taken and is copied into
+// backups/ up to BACKUP_KEEP times, so the indentation alone was a large share
+// of the Railway volume.
+let persisting = false;
+let persistQueued = false;
+// Set once a SIGTERM/SIGINT arrives. From then on flushOnExit owns data.json:
+// writes are refused (see the middleware after express.json) and persist()
+// stands down, so a stale async save cannot land on top of the exit write.
+let shuttingDown = false;
+
 function persist() {
+  if (shuttingDown) return;
+  if (persisting) {
+    persistQueued = true;
+    return;
+  }
+  persisting = true;
   const tmp = `${DATA_FILE}.tmp`;
-  fs.writeFile(tmp, JSON.stringify(state, null, 2), (err) => {
-    if (err) return console.error('[backend] Failed to write data.json:', err);
+  const finished = () => {
+    persisting = false;
+    if (persistQueued) {
+      persistQueued = false;
+      persist();
+    }
+  };
+  fs.writeFile(tmp, JSON.stringify(state), (err) => {
+    if (err) {
+      console.error('[backend] Failed to write data.json:', err);
+      return finished();
+    }
+    if (shuttingDown) return finished();
     // Snapshot the current (about-to-be-replaced) file first, so the last good
     // state survives even if this write turns out to carry stale data.
     backupCurrentData();
     fs.rename(tmp, DATA_FILE, (renameErr) => {
       if (renameErr) console.error('[backend] Failed to replace data.json:', renameErr);
+      finished();
     });
   });
 }
 persist();
+
+// A redeploy stops this process with SIGTERM. A save still queued (or one cut
+// off mid-write) would otherwise be lost with it, so the current state is
+// written once, synchronously, before exiting — its own temp file, so an
+// unfinished async write cannot mix into it.
+//
+// Postgres is the other half. Orders reach it a moment after data.json, and
+// boot takes the database's copy — so a bill saved in the second before a
+// deploy used to survive in the file and then be overwritten on the next boot
+// by Postgres's older copy (or be missing altogether). Now:
+//   1. new writes are refused (503 — the tab says the save failed), so the
+//      state being saved is final;
+//   2. data.json is written with `ordersUnsynced`: the bills Postgres does not
+//      have as they are now;
+//   3. the database gets up to EXIT_DB_WAIT_MS to catch up, and data.json is
+//      written once more with whatever is still unsynced (normally nothing).
+// If the platform kills the process during step 3, the list from step 2 is
+// what the next boot reads (pendingDbOrderIds → mergeBootOrders).
+const EXIT_DB_WAIT_MS = 3000;
+
+function writeStateSync(unsynced) {
+  const tmp = `${DATA_FILE}.exit-tmp`;
+  const snapshot = unsynced.length ? { ...state, ordersUnsynced: unsynced } : state;
+  fs.writeFileSync(tmp, JSON.stringify(snapshot));
+  fs.renameSync(tmp, DATA_FILE);
+}
+
+const unsyncedOrderIds = () => (HAS_DB ? unsavedOrderIds(state.orders) : []);
+
+// Wait (up to `ms`) until every order is in Postgres. True if it got there.
+async function drainOrdersToDb(ms) {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    if (!ordersWriteInFlight) {
+      if (!unsyncedOrderIds().length) return true;
+      persistOrdersToDb();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return !ordersWriteInFlight && !unsyncedOrderIds().length;
+}
+
+async function flushOnExit(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  try {
+    server.close(); // stop taking new connections
+  } catch {
+    // Signal arrived before the server was listening; nothing to close.
+  }
+  try {
+    const unsynced = unsyncedOrderIds();
+    writeStateSync(unsynced);
+    if (unsynced.length) {
+      console.log(`[backend] ${signal}: ${unsynced.length} order(s) not yet in PostgreSQL — saving them before exit`);
+      if (!(await drainOrdersToDb(EXIT_DB_WAIT_MS))) {
+        console.warn(`[backend] ${signal}: ${unsyncedOrderIds().length} order(s) still not in PostgreSQL — data.json has them, and the next boot restores them from there`);
+      }
+    } else {
+      // Let an async save that was already renaming its temp file finish
+      // first, so the write below is the last one to land.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    writeStateSync(unsyncedOrderIds());
+    console.log(`[backend] ${signal}: state saved to data.json, shutting down`);
+  } catch (err) {
+    console.error(`[backend] ${signal}: could not save data.json before shutting down:`, err);
+  }
+  process.exit(0);
+}
+process.once('SIGTERM', () => flushOnExit('SIGTERM'));
+process.once('SIGINT', () => flushOnExit('SIGINT'));
 
 // Mirror the orders array into Postgres. data.json stays as a local backup, but
 // the database is the copy that matters: it survives a corrupt file, can be
@@ -312,7 +522,20 @@ async function persistOrdersToDb() {
 //     days worked and payroll.
 // Password material is stripped for everyone. This is what stops a diner on the
 // shop WiFi from reading salaries/expenses off the public /api/state.
-function sanitizeState(s, session = null) {
+//
+// Orders are the live slice only, for every tier — owner included: open bills
+// plus today's (liveOrders in order-merge.js). The full history is served on
+// request by GET /api/orders/history. `orderNoCounts` lets a screen propose
+// the next #number without holding the year's bills. Both are worked out once
+// per broadcast and passed in as `ordersView`. A caller with no live staff
+// account gets `publicOrders`: the same bills without the staff names on them
+// (publicBill in order-merge.js).
+function ordersViewOf(s) {
+  const orders = liveOrders(s.orders);
+  return { orders, publicOrders: orders.map(publicBill), orderNoCounts: orderNoCounts(s.orders) };
+}
+
+function sanitizeState(s, session = null, ordersView = ordersViewOf(s)) {
   const account = session && (s.staff || []).find((a) => a.user === session.user);
   const isOwner = account?.role === 'owner';
   // `timeclock` is what the removed ลงเวลาเข้า-ออกงาน feature left in data.json.
@@ -320,6 +543,8 @@ function sanitizeState(s, session = null) {
   const { timeclock, ...rest } = s;
   return {
     ...rest,
+    orders: account ? ordersView.orders : ordersView.publicOrders,
+    orderNoCounts: ordersView.orderNoCounts,
     // Password material never leaves the server — not even for the owner.
     //
     // The ไอดีพนักงาน does, but only on an owner session: the owner is the person
@@ -351,8 +576,9 @@ function sanitizeState(s, session = null) {
 const clients = new Set();
 
 function broadcast() {
+  const ordersView = ordersViewOf(state);
   for (const client of clients) {
-    const payload = `event: state\ndata: ${JSON.stringify(sanitizeState(state, client.session))}\n\n`;
+    const payload = `event: state\ndata: ${JSON.stringify(sanitizeState(state, client.session, ordersView))}\n\n`;
     client.res.write(payload);
   }
 }
@@ -524,6 +750,17 @@ app.use((_req, res, next) => {
 
 app.use(express.json({ limit: '2mb' }));
 
+// Shutting down (flushOnExit): the state is being saved for the last time, so
+// a write accepted now would be lost. Refuse it; the tab reports the failed
+// save and the new deployment takes it after a refresh.
+app.use((req, res, next) => {
+  if (shuttingDown && req.method !== 'GET' && req.method !== 'HEAD') {
+    res.set('Connection', 'close');
+    return res.status(503).json({ error: 'เซิร์ฟเวอร์กำลังรีสตาร์ท — รอสักครู่แล้วลองใหม่' });
+  }
+  next();
+});
+
 // --- Auth helpers -----------------------------------------------------------
 
 // Pull "Authorization: Bearer <token>" off a request and verify it. Returns the
@@ -674,6 +911,22 @@ app.get('/api/state', (req, res) => {
   res.json(sanitizeState(state, getSession(req)));
 });
 
+// Every bill ever taken, for the reports that look back (the owner's สรุป /
+// แดชบอร์ด / บิล tabs, and สถิติเมนู for the ผู้จัดการคลัง). Pushes carry only
+// the live slice (see sanitizeState), so these screens fetch this once and keep
+// it current from the pushes themselves (frontend/src/order-history.js).
+// Sales history, so it is behind a login and limited to the two roles whose
+// screens read it. The role is read from the live staff record, as elsewhere.
+const HISTORY_ROLES = new Set(['owner', 'inventory']);
+
+app.get('/api/orders/history', requireAuth, (req, res) => {
+  const account = (state.staff || []).find((s) => s.user === req.session.user);
+  if (!account || !HISTORY_ROLES.has(account.role)) {
+    return res.status(403).json({ error: 'ไม่มีสิทธิ์ดูประวัติบิล' });
+  }
+  res.json({ orders: state.orders || [] });
+});
+
 // Live stream: sends the current state on connect, then again on every change.
 // EventSource cannot set an Authorization header, so the session token rides as
 // a ?token= query param. Absent/invalid ⇒ the public view (customers connect
@@ -775,11 +1028,35 @@ app.get('/api/session', (req, res) => {
 // the flow above, and the ONLY way an account with no hash becomes usable.
 //
 // It is not a password reset: an account that already has one is refused (409),
-// so this cannot be pointed at a colleague's live account to take it over. What
-// it does mean is that a brand-new account is claimable by whoever knows the
-// username until its person gets to it, which is the trade the owner makes by
-// not setting a password — the same trade as writing "1234" on a note. Rate
-// limited on the same counter as login, so the usernames cannot be walked.
+// so this cannot be pointed at a colleague's live account to take it over.
+//
+// A username alone used to be enough to claim a brand-new account, and
+// usernames are not secret (they were on every staff-opened bill in the public
+// state). So claiming also takes the account's ไอดีพนักงาน — the 4 digits the
+// owner hands the person along with the username. An account the owner gave no
+// ID cannot be claimed at all; the owner sets one, or sets the password
+// themselves. Four digits are few, so on top of the per-IP limit below each
+// account locks for CLAIM_LOCK_MS after CLAIM_MAX_FAILURES wrong IDs.
+const CLAIM_MAX_FAILURES = 5;
+const CLAIM_LOCK_MS = 30 * 60 * 1000;
+const claimFailures = new Map(); // user -> { count, first }
+
+function claimLocked(user) {
+  const rec = claimFailures.get(user);
+  if (!rec) return false;
+  if (Date.now() - rec.first > CLAIM_LOCK_MS) {
+    claimFailures.delete(user);
+    return false;
+  }
+  return rec.count >= CLAIM_MAX_FAILURES;
+}
+
+function recordClaimFailure(user) {
+  const rec = claimFailures.get(user);
+  if (!rec || Date.now() - rec.first > CLAIM_LOCK_MS) claimFailures.set(user, { count: 1, first: Date.now() });
+  else rec.count += 1;
+}
+
 app.post('/api/login/claim', (req, res) => {
   const ip = req.ip || req.socket.remoteAddress || 'unknown';
   if (loginRateLimited(ip)) {
@@ -788,14 +1065,27 @@ app.post('/api/login/claim', (req, res) => {
 
   const user = String(req.body?.user || '').trim();
   const pass = String(req.body?.pass || '');
+  const pin = String(req.body?.pin || '').trim();
   const account = (state.staff || []).find((s) => s.user === user);
 
   if (!account) return res.status(404).json({ error: 'ไม่พบชื่อผู้ใช้นี้' });
   if (account.passHash) {
     return res.status(409).json({ error: 'บัญชีนี้ตั้งรหัสผ่านไว้แล้ว — เข้าสู่ระบบด้วยรหัสผ่านเดิม' });
   }
+  if (!account.pinHash) {
+    return res.status(403).json({ error: 'บัญชีนี้ยังไม่มีไอดีพนักงาน — ให้เจ้าของร้านตั้งไอดีพนักงานให้ก่อน แล้วค่อยตั้งรหัสผ่าน' });
+  }
+  if (claimLocked(user)) {
+    return res.status(429).json({ error: 'ใส่ไอดีพนักงานผิดหลายครั้ง บัญชีนี้ถูกล็อก 30 นาที — หรือให้เจ้าของร้านตั้งรหัสผ่านให้' });
+  }
   if (pass.length < 4) return res.status(400).json({ error: 'รหัสผ่านต้องยาวอย่างน้อย 4 ตัวอักษร' });
   if (pass.length > 200) return res.status(400).json({ error: 'รหัสผ่านยาวเกินไป' });
+  if (!PIN_RE.test(pin) || !verifyPassword(pin, account.pinHash)) {
+    recordClaimFailure(user);
+    console.warn(`[backend] Wrong ไอดีพนักงาน while claiming "${account.user}"`);
+    return res.status(401).json({ error: 'ไอดีพนักงานไม่ถูกต้อง' });
+  }
+  claimFailures.delete(user);
 
   account.passHash = hashPassword(pass);
   persist();
@@ -1058,8 +1348,10 @@ function reconcilePublicOrders(next, prev) {
     const { takeawaySession, ...rest } = o;
     return cleanCustomerOrder(ok ? o : rest, menuCtx, deriveBillStatus);
   });
-  // New กลับบ้าน bills get their number from the server (see order-merge.js).
-  const added = numberTakeawayOrders(cleaned, merged).map(withRoundKeys);
+  // New กลับบ้าน bills get their table number, and every new bill its #number,
+  // from the server (see order-merge.js).
+  const numberNew = orderNumberer(merged);
+  const added = numberTakeawayOrders(cleaned, merged).map((o) => withRoundKeys(numberNew(o)));
 
   return { orders: [...merged, ...added] };
 }
@@ -2101,11 +2393,18 @@ const server = app.listen(PORT, () => {
       );
       const dbOrders = await loadOrders();
       if (dbOrders.length) {
-        // The database is the source of truth.
-        state.orders = dropAbsorbed(dbOrders).map(withRoundKeys);
+        // The database is the source of truth — except for bills data.json
+        // holds newer than it does (the last run stopped before saving them up,
+        // or they arrived since this boot). See mergeBootOrders.
+        const { orders, restored } = mergeBootOrders(dbOrders, state.orders, pendingDbOrderIds);
+        state.orders = orders.map(withRoundKeys);
         persist();
         broadcast();
         console.log(`[backend] Loaded ${dbOrders.length} order(s) from PostgreSQL`);
+        if (restored) {
+          console.log(`[backend] Took ${restored} newer order(s) from data.json that PostgreSQL did not have yet — saving them up`);
+          persistOrdersToDb();
+        }
       } else if (Array.isArray(state.orders) && state.orders.length) {
         const moved = await saveOrders(state.orders);
         console.log(`[backend] Migrated ${moved} existing order(s) from data.json into PostgreSQL`);

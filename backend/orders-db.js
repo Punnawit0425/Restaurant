@@ -94,6 +94,21 @@ const COLUMNS = [
   'order_time', 'created_at', 'note', 'by_user', 'items', 'data',
 ];
 
+// The ids of the orders Postgres does not yet hold as they are now — new, or
+// changed since their last successful save. On shutdown the server writes these
+// into data.json, so the next boot can tell which bills the file has newer than
+// the database (see flushOnExit / pendingDbOrderIds in server.js).
+export function unsavedOrderIds(orders) {
+  if (!Array.isArray(orders)) return [];
+  const ids = [];
+  for (const order of orders) {
+    if (!order || order.id == null) continue;
+    const id = String(order.id);
+    if (lastSaved.get(id) !== JSON.stringify(order)) ids.push(id);
+  }
+  return ids;
+}
+
 // Persist the orders that differ from what we last wrote. Returns how many rows
 // were touched, so the caller can log something meaningful.
 export async function saveOrders(orders) {

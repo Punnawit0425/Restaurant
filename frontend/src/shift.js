@@ -42,6 +42,19 @@ const BANGKOK_DATE = new Intl.DateTimeFormat('en-CA', {
   day: '2-digit',
 });
 
+// A moment as 'HH:MM' on the Bangkok clock — the time printed beside each
+// ordering round on a bill. Pinned to Bangkok like the hour above.
+const BANGKOK_CLOCK = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Bangkok',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+
+export function bangkokClock(date = new Date()) {
+  return BANGKOK_CLOCK.format(date);
+}
+
 // The two ends of the day shift, in Bangkok hours. The day side opens with the
 // working day (06:00, the same boundary every date in the app rolls over on) and hands
 // over to the night side at 17:00 — so these two constants, not a literal, are
@@ -106,4 +119,15 @@ export function orderShift(order) {
   if (order?.type === 'day' || order?.type === 'night') return order.type;
   if (order?.createdAt) return shiftFromDate(new Date(order.createdAt));
   return 'day';
+}
+
+// The shift a bill was OPENED in. Settling a bill re-stamps `type` with the
+// shift it was paid in (a table seated at 10:00 that pays at 20:00 is the night
+// shop's takings — see settleBills in StaffView) and keeps the original here as
+// `openedType`. Anything counted from when a bill started — the Grab#N /
+// กลับบ้าน#N run — reads this, so settling a bill never moves it into the other
+// shift's numbering.
+export function openingShift(order) {
+  if (order?.openedType === 'day' || order?.openedType === 'night') return order.openedType;
+  return orderShift(order);
 }

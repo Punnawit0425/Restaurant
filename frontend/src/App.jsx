@@ -34,6 +34,8 @@ import {
 } from './customer-session';
 import { takeawaySessionId } from './takeaway-session';
 import { tableLabel, takeawayBillIndex } from './orders';
+import { setOrderNoCounts } from './invoice';
+import { useOrderHistory } from './order-history';
 import { ShieldCheck, Key, Package, LogOut, Smartphone, Languages, ChevronDown } from 'lucide-react';
 import logoImg from './assets/logo.jpg';
 
@@ -532,6 +534,9 @@ function App() {
       setLocal(transform ? transform(value) : value);
     };
     const applyState = (s) => {
+      // The server's per-year bill count, so a new bill's #number is right on
+      // this screen at once even though it holds only today's bills.
+      if (s.orderNoCounts) setOrderNoCounts(s.orderNoCounts);
       adopt('orders', s.orders, setOrdersLocal);
       adopt('menu', s.menu, setMenuLocal);
       adopt('stock', s.stock, setStockLocal);
@@ -612,6 +617,16 @@ function App() {
     }, duration);
   };
 
+  // The owner's reports and the ผู้จัดการคลัง's สถิติเมนู look back over months,
+  // but pushes carry only open and today's bills — so those two panels fetch
+  // the full history once and keep it current from the pushes (order-history.js).
+  // Every other screen works from `orders` as pushed.
+  const reportOrders = useOrderHistory(
+    role === 'owner' || role === 'inventory',
+    orders,
+    () => showToast('โหลดประวัติบิลย้อนหลังไม่สำเร็จ — รายงานแสดงเฉพาะบิลวันนี้ ระบบจะลองใหม่อัตโนมัติ', 6000)
+  );
+
   // Land a signed-in session: route to the panel the server says this account
   // belongs to, and nowhere else — so a staff login can't reach the owner board
   // and vice-versa. Shared by an ordinary login and by claiming a password-less
@@ -673,8 +688,8 @@ function App() {
   };
 
   // Second step of that flow: the password the new staff member just chose.
-  const handleClaimAccount = async (user, pass) => {
-    landSession(await claimAccount(user, pass));
+  const handleClaimAccount = async (user, pass, pin) => {
+    landSession(await claimAccount(user, pass, pin));
   };
 
   const handleLogout = () => {
@@ -963,7 +978,7 @@ function App() {
           {loadState === 'ready' && role === 'inventory' && (
             <InventoryView
               menu={menu}
-              orders={orders}
+              orders={reportOrders}
               menuPresets={menuPresets}
               addonPresets={addonPresets}
               setAddonPresets={setAddonPresets}
@@ -980,7 +995,7 @@ function App() {
               setMenuPresets={setMenuPresets}
               expenses={expenses}
               setExpenses={setExpenses}
-              orders={orders}
+              orders={reportOrders}
               settings={settings}
               setSettings={setSettings}
               staff={staff}
