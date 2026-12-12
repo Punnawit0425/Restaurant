@@ -896,6 +896,20 @@ const upload = multer({
 // (/uploads/xxx.jpg) rather than an absolute URL, so the same value works from
 // the Vite dev server (which proxies /uploads through to here) and from a
 // production deploy without a hardcoded host in the database.
+//
+// Small copies of the bulk-imported Foods/Drinks photos ship with the code in
+// backend/menu-photos/ and are served FIRST, at the same addresses. The
+// originals on the volume are 1024px PNGs of ~2 MB each, while the app never
+// shows a menu photo above 88px, so every diner was downloading ~70 MB of
+// pictures for the drinks list alone. A photo with no small copy (every one
+// uploaded through the app, which the browser already shrinks) falls through
+// to the volume below, unchanged. Remake the copies with
+// backend/scripts/shrink-menu-photos.sh; delete the folder to undo.
+app.use('/uploads', express.static(path.join(__dirname, 'menu-photos'), {
+  maxAge: '7d',
+  index: false,
+  fallthrough: true,
+}));
 app.use('/uploads', express.static(UPLOAD_DIR, {
   maxAge: '7d',
   index: false,
