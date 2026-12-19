@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useRef } from 'react';
-import { TrendingUp, TrendingDown, Wallet, Coins, Banknote, Landmark, Smartphone } from 'lucide-react';
+import { TrendingUp, TrendingDown, Wallet, Coins, Banknote, Landmark, Smartphone, Loader2, CloudOff } from 'lucide-react';
 import { formatThaiDate, formatThaiDateWithWeekday, THAI_MONTHS_FULL } from '../expenses';
 import { workdayKey } from '../shift';
 import MenuStatsCard from './MenuStatsCard';
@@ -15,23 +15,23 @@ import {
   availableMonths
 } from '../stats';
 
-// The chart's three marks. Sales and profit are both in baht, so they share ONE
-// y-axis — never a second scale.
+// The chart's two marks: one PAIR of bars per day (per month on 'ปี') —
+// ยอดขาย in green beside รายจ่าย in red. Both are baht, so they share ONE
+// y-axis, never a second scale, and the step between a day's two bars IS its
+// result: green taller = กำไร, red taller = ขาดทุน.
 //
-// Sales is the categorical blue. Profit is NOT a third category: it is one
-// series whose colour states its sign — green above the break-even line, red
-// below it. Position carries that sign too (a loss grows downward), which is
-// what keeps the chart readable for the red/green colour-blind, for whom these
-// two hues are the hardest pair there is.
+// Green beside red is the hardest pair there is for the red/green colour-blind,
+// so identity never rests on hue alone: within every pair sales is ALWAYS the
+// left bar and expenses the right one, the legend reads in that same order, and
+// the tooltip names both and spells the profit/loss out in words.
 //
 // The hues live in index.css (--c-chart-*) because they have to be re-picked for
 // the night theme: the day steps are chosen against a white card and go muddy on
 // a near-black one. These string forms are for inline `style` only — SVG
 // presentation attributes don't accept var(), so the chart marks below reach the
-// same variables through stroke-/fill- classes.
-const C_REVENUE = 'var(--c-chart-revenue)';
-const C_PROFIT = 'var(--c-chart-profit)';
-const C_LOSS = 'var(--c-chart-loss)';
+// same variables through fill- classes and the gradients.
+const C_INCOME = 'var(--c-chart-income)';
+const C_EXPENSE = 'var(--c-chart-expense)';
 
 const RANGES = [
   { id: 'week', label: 'สัปดาห์' },
@@ -48,46 +48,43 @@ function niceStep(raw) {
   return m * pow;
 }
 
-// One profit bar, grown from the break-even line with its DATA end rounded (4px,
-// or half the bar when it is thinner than that) and its baseline end square. The
-// shape is the point: a bar reading upward is a profit and one reading downward
-// is a loss, which stays true with the colour taken away.
+// One bar from the baseline, `w` wide from its left edge `x0`, with its DATA end
+// rounded (3px, or half the bar when it is thinner than that) and its baseline
+// end square.
 //
-// A value of almost exactly zero would otherwise render as an invisible sliver,
-// so it draws as a hairline sitting on the line — "traded, broke even", which is
-// a different fact from "no trade at all" (no bar).
-function barPath(cx, w, yZero, yValue, rMax = 4) {
-  const half = w / 2;
-  const [l, r] = [cx - half, cx + half];
-  const h = Math.abs(yZero - yValue);
-  if (h < 0.6) return `M${l},${yZero} L${r},${yZero}`;
-  const rad = Math.min(rMax, half, h);
-  // dir is +1 when the rounded end is ABOVE the baseline (a profit), -1 below.
+// A value too small to see is drawn 1px tall rather than not at all: a day that
+// spent 50 baht against 40,000 in sales did spend something, and "no red bar"
+// has to keep meaning "no expenses recorded". A value of exactly 0 is not drawn
+// (the caller skips it).
+function barPath(x0, w, yZero, yValue, rMax = 3) {
+  // dir is +1 for a bar that grows upward (any positive value).
   const dir = yValue <= yZero ? 1 : -1;
-  const near = yValue + rad * dir;
+  const h = Math.max(Math.abs(yZero - yValue), 1);
+  const yEnd = yZero - h * dir;
+  const rad = Math.min(rMax, w / 2, h);
+  const near = yEnd + rad * dir;
+  const [l, r] = [x0, x0 + w];
   return [
     `M${l},${yZero}`,
     `L${l},${near}`,
-    `Q${l},${yValue} ${l + rad},${yValue}`,
-    `L${r - rad},${yValue}`,
-    `Q${r},${yValue} ${r},${near}`,
+    `Q${l},${yEnd} ${l + rad},${yEnd}`,
+    `L${r - rad},${yEnd}`,
+    `Q${r},${yEnd} ${r},${near}`,
     `L${r},${yZero}`,
     'Z',
   ].join(' ');
 }
 
 // Axis bounds. The TOP snaps out to a whole step so the highest gridline is a
-// round number. The BOTTOM is fitted to the deepest loss plus a little air, and
-// deliberately NOT snapped: a single -2,000 day under a month of +50,000 ones
-// would otherwise reserve a whole -20,000 band, and a fifth of the chart would
-// be empty space no data ever reaches.
-//
-// Zero still lands exactly on a gridline whichever way the range falls, because
-// the ticks are multiples of the step and zero is one of them — which is what
-// makes a loss legible against break-even.
+// round number. Sales and expenses are never negative in practice, so the
+// bottom is 0 — but a negative figure (a hand-keyed correction, say) still gets
+// room below the line rather than being drawn off the chart: the bottom is then
+// fitted to it plus a little air, deliberately NOT snapped to a whole step, so a
+// single small negative does not reserve a whole empty band.
 function axisBounds(points) {
-  const rawHi = Math.max(1, ...points.map((p) => Math.max(p.revenue, p.profit)));
-  const rawLo = Math.min(0, ...points.map((p) => p.profit));
+  const values = points.flatMap((p) => [p.revenue, p.expense]);
+  const rawHi = Math.max(1, ...values);
+  const rawLo = Math.min(0, ...values);
   const step = niceStep((rawHi - rawLo) / 4);
   const hi = Math.ceil(rawHi / step) * step;
   const lo = rawLo < 0 ? rawLo * 1.15 : 0;
@@ -146,7 +143,8 @@ function TakingsTile({ label, value, tone, Icon }) {
   );
 }
 
-// Two-series line chart on a single shared axis, with a hover crosshair.
+// Paired-bar chart — ยอดขาย beside รายจ่าย for every point — on a single shared
+// axis, with the hovered slot lit and its numbers in a tooltip.
 // Exported (as well as used below) so the chart can be rendered on its own at
 // any range when checking how it actually looks.
 export function TrendChart({ points, range }) {
@@ -163,30 +161,28 @@ export function TrendChart({ points, range }) {
   const padT = 16;
   const padB = 28;
 
-  // The axis has to reach below zero when a day loses money — clamping a loss to
-  // the baseline would draw it exactly like breaking even.
   const { lo, hi, step } = axisBounds(points);
 
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
 
-  // A BAND scale, not an edge-to-edge one: every point owns a slot of the plot
-  // and its bar is centred in it. Spreading the points edge-to-edge (the shape a
-  // pure line chart wants) would hang the first and last bars half off the axis.
+  // A BAND scale: every point owns a slot of the plot and its pair of bars is
+  // centred in it, so the first and last pairs never hang off the axis.
   const band = plotW / Math.max(points.length, 1);
   const x = (i) => padL + (i + 0.5) * band;
   const y = (v) => padT + plotH - ((v - lo) / (hi - lo)) * plotH;
 
-  // Capped at 22px so a 7-day week draws bars, not slabs, and never wider than
-  // 62% of its slot — a bar that fills its band leaves no air and the row reads
-  // as a solid block. The 2px minimum gap is the surface doing the separating.
-  const barW = Math.max(2, Math.min(22, band * 0.62, band - 2));
+  // The pair takes at most 70% of its slot (capped at 26px so a 7-day week
+  // draws bars, not slabs), leaving the air between days wider than the gap
+  // inside a pair — which is what makes two bars read as one day's pair and not
+  // as two separate days. On the dense 30-day view that is ~3px a bar.
+  const pairW = Math.min(26, band * 0.7);
+  const gap = Math.max(0.6, pairW * 0.12);
+  const barW = (pairW - gap) / 2;
   const yZero = y(0);
 
-  const path = (key) => points.map((p, i) => `${i ? 'L' : 'M'}${x(i)},${y(p[key])}`).join(' ');
-
   // Every multiple of the step that falls inside the axis. Started from the
-  // first one at or above `lo` rather than from `lo` itself, which is no longer
+  // first one at or above `lo` rather than from `lo` itself, which need not be
   // a multiple (see axisBounds).
   const ticks = [];
   for (let t = Math.ceil(lo / step) * step; t <= hi + step / 2; t += step) ticks.push(t);
@@ -205,7 +201,7 @@ export function TrendChart({ points, range }) {
     if (!rect) return;
     // Client px -> viewBox units, since the SVG scales to its container. Which
     // BAND the finger is over, so the whole slot is the hit target rather than
-    // the bar's own width — the thin 30-day bars are far too small to aim at.
+    // the bars' own width — the thin 30-day bars are far too small to aim at.
     const vx = ((e.clientX - rect.left) / rect.width) * W;
     const i = Math.floor((vx - padL) / band);
     setHover(Math.min(points.length - 1, Math.max(0, i)));
@@ -214,11 +210,11 @@ export function TrendChart({ points, range }) {
   const hp = hover != null ? points[hover] : null;
 
   return (
-    // The SVG scales to its container, and everything inside it — line weights,
-    // axis numbers, markers — scales with it. In the widened desktop shell that
-    // blew the chart up to full monitor width with huge numbers on it, so the
-    // container is capped: a phone is unaffected (its shell is narrower than
-    // max-w-md anyway) and a desktop gets a slightly larger chart, not a poster.
+    // The SVG scales to its container, and everything inside it — axis numbers
+    // included — scales with it. In the widened desktop shell that blew the chart
+    // up to full monitor width with huge numbers on it, so the container is
+    // capped: a phone is unaffected (its shell is narrower than max-w-md anyway)
+    // and a desktop gets a slightly larger chart, not a poster.
     // Widen/narrow the chart by changing THIS max-width, nothing else.
     <div className="relative w-full max-w-md lg:max-w-lg mx-auto">
       <svg
@@ -232,20 +228,20 @@ export function TrendChart({ points, range }) {
           {/* A bar is one colour, lifted a little at its data end. Not a second
               encoding — the shift is far too small to read as a value — just the
               difference between a flat block of ink and something with a surface
-              to it. Same idea on both signs, so neither reads as the louder one. */}
-          <linearGradient id="tc-profit" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" style={{ stopColor: C_PROFIT, stopOpacity: 0.88 }} />
-            <stop offset="100%" style={{ stopColor: C_PROFIT, stopOpacity: 1 }} />
+              to it. Same on both series, so neither reads as the louder one. */}
+          <linearGradient id="tc-income" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" style={{ stopColor: C_INCOME, stopOpacity: 0.88 }} />
+            <stop offset="100%" style={{ stopColor: C_INCOME, stopOpacity: 1 }} />
           </linearGradient>
-          <linearGradient id="tc-loss" x1="0" y1="1" x2="0" y2="0">
-            <stop offset="0%" style={{ stopColor: C_LOSS, stopOpacity: 0.88 }} />
-            <stop offset="100%" style={{ stopColor: C_LOSS, stopOpacity: 1 }} />
+          <linearGradient id="tc-expense" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" style={{ stopColor: C_EXPENSE, stopOpacity: 0.88 }} />
+            <stop offset="100%" style={{ stopColor: C_EXPENSE, stopOpacity: 1 }} />
           </linearGradient>
         </defs>
 
         {/* The slot under the finger, lit before anything is drawn on it. A
-            whole-band wash reads as "this column" far better than the crosshair
-            alone, and it is what makes the thin 30-day bars feel aimable. */}
+            whole-band wash reads as "this day" at a glance, and it is what makes
+            the thin 30-day bars feel aimable. */}
         {hp && (
           <rect
             x={padL + hover * band}
@@ -275,9 +271,7 @@ export function TrendChart({ points, range }) {
           </g>
         ))}
 
-        {/* Break-even. Always drawn, not only when the range dips below it: it is
-            the line every profit bar is grown from, so it is structure rather
-            than an annotation that appears on bad days. */}
+        {/* The baseline every bar is grown from. */}
         <line x1={padL} x2={W - padR} y1={yZero} y2={yZero} className="stroke-chart-zero" strokeWidth="1.25" />
 
         {/* x labels */}
@@ -289,49 +283,26 @@ export function TrendChart({ points, range }) {
           ) : null
         )}
 
-        {/* PROFIT — bars from the break-even line: green above it, red below.
-            Drawn before the sales line so the line reads on top of them. */}
+        {/* THE PAIRS — sales on the left, expenses on the right, always. A
+            figure of 0 draws no bar at all: an empty right-hand slot means "no
+            expenses recorded that day", which is worth being able to see. */}
         {points.map((p, i) => {
-          const flat = Math.abs(y(p.profit) - yZero) < 0.6;
-          const loss = p.profit < 0;
+          const left = x(i) - pairW / 2;
           return (
-            <path
-              key={p.key}
-              d={barPath(x(i), barW, yZero, y(p.profit))}
-              fill={flat ? 'none' : `url(#tc-${loss ? 'loss' : 'profit'})`}
-              className={loss ? 'stroke-chart-loss' : 'stroke-chart-profit'}
-              // The stroke only matters for the break-even hairline, where there
-              // is no area to fill.
-              strokeWidth={flat ? 1.5 : 0}
-              strokeLinecap="round"
-            />
+            <g key={p.key}>
+              {p.revenue !== 0 && (
+                <path d={barPath(left, barW, yZero, y(p.revenue))} fill="url(#tc-income)" className="chart-bar-income" />
+              )}
+              {p.expense !== 0 && (
+                <path d={barPath(left + barW + gap, barW, yZero, y(p.expense))} fill="url(#tc-expense)" className="chart-bar-expense" />
+              )}
+            </g>
           );
         })}
-
-        {/* SALES — one 2px line over the bars, finished with a dot on the newest
-            point so the eye knows which end is "now". */}
-        <path d={path('revenue')} fill="none" className="stroke-chart-revenue" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
-        {points.length > 0 && (
-          <circle
-            cx={x(points.length - 1)}
-            cy={y(points[points.length - 1].revenue)}
-            r="3.25"
-            className="fill-chart-revenue stroke-chart-surface"
-            strokeWidth="2"
-          />
-        )}
-
-        {/* crosshair + marker, drawn with a surface ring so it reads over the line */}
-        {hp && (
-          <g>
-            <line x1={x(hover)} x2={x(hover)} y1={padT} y2={padT + plotH} className="stroke-chart-cross" strokeWidth="1" strokeDasharray="3 3" />
-            <circle cx={x(hover)} cy={y(hp.revenue)} r="4.5" className="fill-chart-revenue stroke-chart-surface" strokeWidth="2" />
-          </g>
-        )}
       </svg>
 
       {/* tooltip — a small card, its numbers in a right-aligned column so the
-          three values line up instead of ragging out after their labels. */}
+          values line up instead of ragging out after their labels. */}
       {hp && (
         <div
           className={`absolute top-0 bg-admin-card border border-line rounded-xl px-3 py-2 text-[10px] shadow-lg pointer-events-none font-thai min-w-[132px] ${
@@ -344,26 +315,26 @@ export function TrendChart({ points, range }) {
               : formatThaiDateWithWeekday(hp.key)}
           </span>
           <span className="flex items-center gap-1.5 text-neutral-600 leading-5">
-            <span className="w-2.5 h-[2.5px] rounded-full shrink-0" style={{ background: C_REVENUE }} />
+            <span className="w-2.5 h-2.5 rounded-[2px] shrink-0" style={{ background: C_INCOME }} />
             ยอดขาย
             <b className="font-mono ml-auto tabular-nums text-neutral-800">{baht(hp.revenue)}</b>
           </span>
-          {/* Not a mark on the chart — but it is the other half of the bar's
-              arithmetic, and "why was this day red" has no answer without it. */}
-          <span className="flex items-center gap-1.5 text-neutral-500 leading-5">
-            <span className="w-2.5 shrink-0" />
+          <span className="flex items-center gap-1.5 text-neutral-600 leading-5">
+            <span className="w-2.5 h-2.5 rounded-[2px] shrink-0" style={{ background: C_EXPENSE }} />
             รายจ่าย
-            <b className="font-mono ml-auto tabular-nums text-neutral-600">{baht(hp.expense)}</b>
+            <b className="font-mono ml-auto tabular-nums text-neutral-800">{baht(hp.expense)}</b>
           </span>
-          {/* Named by its sign, not only coloured by it — the word is what a
-              reader who cannot tell the two hues apart goes by. */}
+          {/* The step between the two bars, as a number — named by its sign,
+              since the word is what a reader who cannot tell the hues apart
+              goes by. */}
           <span className="flex items-center gap-1.5 text-neutral-600 leading-5 pt-1 mt-1 border-t border-neutral-100">
-            <span
-              className="w-2.5 h-2.5 rounded-[2px] shrink-0"
-              style={{ background: hp.profit < 0 ? C_LOSS : C_PROFIT }}
-            />
+            <span className="w-2.5 shrink-0" />
             {hp.profit < 0 ? 'ขาดทุน' : 'กำไร'}
-            <b className="font-mono ml-auto tabular-nums font-extrabold text-neutral-800">
+            <b
+              className={`font-mono ml-auto tabular-nums font-extrabold ${
+                hp.profit < 0 ? 'text-admin-expense' : 'text-admin-income'
+              }`}
+            >
               {baht(Math.abs(hp.profit))}
             </b>
           </span>
@@ -373,7 +344,35 @@ export function TrendChart({ points, range }) {
   );
 }
 
-function OwnerDashboard({ orders, expenses, menu, menuPresets, setMenuPresets, showToast }) {
+// Shown in place of the trend chart until the bill history is in. `orders` is
+// only today's bills until then, so every earlier day would chart as no sales
+// against its full outgoings — red bars with no green beside them, a run of
+// losses that never happened.
+function HistoryPending({ status }) {
+  const failed = status === 'error';
+  const Icon = failed ? CloudOff : Loader2;
+  return (
+    <div className="w-full max-w-md lg:max-w-lg mx-auto aspect-[360/196] flex flex-col items-center justify-center gap-1.5 text-center font-thai px-6">
+      <Icon className={`w-5 h-5 text-neutral-400 ${failed ? '' : 'animate-spin'}`} />
+      <p className="text-xs font-bold text-neutral-600">
+        {failed ? 'โหลดบิลย้อนหลังไม่สำเร็จ' : 'กำลังโหลดบิลย้อนหลัง…'}
+      </p>
+      <p className="text-[10px] text-neutral-400">
+        {failed
+          ? 'ยังไม่แสดงกราฟ เพราะจะเห็นวันก่อน ๆ เป็นขาดทุนทั้งที่ไม่ใช่ ระบบจะลองใหม่อัตโนมัติ'
+          : 'กราฟจะแสดงเมื่อโหลดครบ'}
+      </p>
+    </div>
+  );
+}
+
+// `historyStatus` comes from useOrderHistory (order-history.js). It defaults to
+// 'ready' so the chart can be rendered on its own from scripts with full data.
+function OwnerDashboard({ orders, expenses, menu, menuPresets, setMenuPresets, showToast, historyStatus = 'ready' }) {
+  // Until the past is loaded, `orders` holds today's bills only: anything that
+  // reaches back before today (the chart, the vs-yesterday % lines) would be
+  // computed against days with no sales on them.
+  const historyReady = historyStatus === 'ready' || historyStatus === 'off';
   const [shift, setShift] = useState('all');
   const [range, setRange] = useState('month');
 
@@ -506,7 +505,7 @@ function OwnerDashboard({ orders, expenses, menu, menuPresets, setMenuPresets, s
         <StatTile
           label={isToday ? 'ยอดขายวันนี้' : 'ยอดขาย'}
           value={todayTotals.revenue}
-          delta={percentChange(todayTotals.revenue, prevTotals.revenue)}
+          delta={historyReady ? percentChange(todayTotals.revenue, prevTotals.revenue) : null}
           tone="bg-admin-income-soft text-admin-income-ink"
           Icon={TrendingUp}
         />
@@ -520,7 +519,7 @@ function OwnerDashboard({ orders, expenses, menu, menuPresets, setMenuPresets, s
         <StatTile
           label={isToday ? 'กำไรวันนี้' : 'กำไร'}
           value={todayTotals.profit}
-          delta={percentChange(todayTotals.profit, prevTotals.profit)}
+          delta={historyReady ? percentChange(todayTotals.profit, prevTotals.profit) : null}
           tone="bg-blue-100 text-blue-800"
           Icon={Coins}
         />
@@ -610,27 +609,21 @@ function OwnerDashboard({ orders, expenses, menu, menuPresets, setMenuPresets, s
           ))}
         </div>
 
-        {/* legend — top-left above the plot, the way a combo chart is usually
-            keyed. Identity is never carried by colour alone: each key is a
-            different SHAPE (bar swatch vs line key) as well as a different hue,
-            and the two profit keys are told apart by direction as much as by
-            colour. */}
+        {/* legend — top-left above the plot, in the same left-to-right order
+            as the two bars of every pair, so position keys them as well as
+            colour does. */}
         <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 pl-0.5 text-[10px] font-bold text-neutral-600">
           <span className="flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-t-[2px]" style={{ background: C_PROFIT }} />
-            กำไร
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-b-[2px]" style={{ background: C_LOSS }} />
-            ขาดทุน
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span className="w-4 h-[2.5px] rounded-full" style={{ background: C_REVENUE }} />
+            <span className="w-2.5 h-2.5 rounded-t-[2px]" style={{ background: C_INCOME }} />
             ยอดขาย
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-t-[2px]" style={{ background: C_EXPENSE }} />
+            รายจ่าย
           </span>
         </div>
 
-        <TrendChart points={points} range={range} />
+        {historyReady ? <TrendChart points={points} range={range} /> : <HistoryPending status={historyStatus} />}
       </div>
 
       {/* MENU STATS — shared with the ผู้จัดการคลัง's ดูยอดขาย tab */}

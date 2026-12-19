@@ -35,14 +35,12 @@ for (const [name, { orders, expenses }] of Object.entries(cases)) {
   // Inline the theme tokens so the standalone file paints like the app does.
   const themed = svg.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg" style="background:#fff"')
     .replace('>', `><style>
+      svg{--c-chart-income:#15803D;--c-chart-expense:#DC2626}
       .stroke-chart-grid{stroke:#eceae5}.fill-chart-axis{fill:#8a8880}.stroke-chart-zero{stroke:#b8b4ab}
-      .stroke-chart-cross{stroke:#c9c5bd}.stroke-chart-revenue{stroke:#2a78d6}
-      .fill-chart-profit{fill:#15803D}.stroke-chart-profit{stroke:#15803D}
-      .fill-chart-loss{fill:#DC2626}.stroke-chart-loss{stroke:#DC2626}
-      .fill-chart-revenue{fill:#2a78d6}.stroke-chart-surface{stroke:#fff}
     </style>`);
   fs.writeFileSync(`${process.env.OUT}/${name}.svg`, themed);
   // geometry sanity
-  console.log(name.padEnd(12), 'bars:', (themed.match(/fill-chart-(profit|loss)/g) || []).length,
+  console.log(name.padEnd(12), 'sales bars:', (themed.match(/chart-bar-income/g) || []).length,
+    '| expense bars:', (themed.match(/chart-bar-expense/g) || []).length,
     '| NaN:', /NaN/.test(themed), '| paths:', (themed.match(/<path/g) || []).length);
 }

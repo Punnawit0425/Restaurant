@@ -1,5 +1,7 @@
 // Same idea as render-dashboard-chart.mjs but drives TrendChart directly, so the
-// bar counts are exact: week (7), year (12, one loss month), month (30, dense).
+// bar counts are exact: one sales + one expense bar per point — week (7 pairs),
+// year (12, one loss month), month (30, dense), and a month with gaps (days of
+// no trade and days with no expenses keyed, which must leave their slot empty).
 //   OUT=/tmp/charts npm run render:trend-chart        (from frontend/)
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -19,14 +21,13 @@ const cases = {
   'year':  ['year',  mk(12, k => ({ revenue: 300000 + k * 18000, expense: k === 3 ? 420000 : 210000 + k * 9000 }))],
   // 30 bars, the dense case
   'month': ['month', mk(30, k => ({ revenue: 3000 + Math.round(2200 * Math.sin(k / 3)), expense: k % 5 === 0 ? 5200 : 1800 }))],
+  // every 7th day closed (no sales, rent still paid); every 4th no expenses keyed
+  'gaps':  ['month', mk(30, k => ({ revenue: k % 7 === 6 ? 0 : 4000, expense: k % 4 === 0 ? 0 : 1500 }))],
 };
 
 const CSS = `
- svg{--c-chart-revenue:#2a78d6;--c-chart-profit:#15803D;--c-chart-loss:#DC2626}
- .stroke-chart-grid{stroke:#eceae5}.fill-chart-axis{fill:#8a8880}.stroke-chart-zero{stroke:#b8b4ab}
- .stroke-chart-cross{stroke:#c9c5bd}.stroke-chart-revenue{stroke:#2a78d6}.fill-chart-revenue{fill:#2a78d6}
- .fill-chart-profit{fill:#15803D}.stroke-chart-profit{stroke:#15803D}
- .fill-chart-loss{fill:#DC2626}.stroke-chart-loss{stroke:#DC2626}.stroke-chart-surface{stroke:#fff}`;
+ svg{--c-chart-income:#15803D;--c-chart-expense:#DC2626}
+ .stroke-chart-grid{stroke:#eceae5}.fill-chart-axis{fill:#8a8880}.stroke-chart-zero{stroke:#b8b4ab}`;
 
 for (const [name, [range, points]] of Object.entries(cases)) {
   const html = renderToStaticMarkup(React.createElement(TrendChart, { points, range }));
@@ -34,5 +35,11 @@ for (const [name, [range, points]] of Object.entries(cases)) {
     .replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg" style="background:#fff"')
     .replace('>', `><style>${CSS}</style>`);
   fs.writeFileSync(`${process.env.OUT}/look-${name}.svg`, svg);
-  console.log(name.padEnd(6), 'bars:', (svg.match(/<path d="M[\d.]+,[\d.]+ L/g) || []).length, '| NaN:', /NaN/.test(svg));
+  const count = (cls) => (svg.match(new RegExp(`class="${cls}"`, 'g')) || []).length;
+  const want = (key) => points.filter((p) => p[key] !== 0).length;
+  const sales = count('chart-bar-income');
+  const exps = count('chart-bar-expense');
+  const ok = sales === want('revenue') && exps === want('expense') && !/NaN/.test(svg);
+  console.log(name.padEnd(6), `sales bars: ${sales}/${want('revenue')}`, `| expense bars: ${exps}/${want('expense')}`,
+    '| NaN:', /NaN/.test(svg), ok ? '| OK' : '| BAD');
 }

@@ -12,6 +12,7 @@ import {
   login,
   claimAccount,
   setAuthToken,
+  getAuthToken,
   savedSession,
   fetchSession,
 } from './api';
@@ -320,6 +321,9 @@ function App() {
   const writesInFlight = useRef({});
   const missedPush = useRef({});
   const applyStateRef = useRef(null);
+  // handleSessionExpired, for the state effect below, which is declared before
+  // it and must not re-subscribe every render to reach the current one.
+  const sessionLostRef = useRef(null);
   const isWriting = (resource) => (writesInFlight.current[resource] || 0) > 0;
 
   // The last payload we applied (or sent) for each resource, serialised. A push
@@ -533,7 +537,21 @@ function App() {
       if (!isNewPayload(resource, value)) return;
       setLocal(transform ? transform(value) : value);
     };
+    // The token this subscription was opened with. EventSource reconnects on its
+    // own (a deploy, a phone waking up, a network blip) with the URL — and the
+    // token — it started with; once that token has expired the server answers
+    // with the public snapshot (viewer 'public'), whose expenses, staff and
+    // payroll are empty. Adopting it would silently wipe the owner's book off
+    // the screen, so a signed-in tab refuses it and signs out instead, the same
+    // way a write that comes back 401 does.
+    const tokenAtStart = getAuthToken();
     const applyState = (s) => {
+      if (tokenAtStart && s?.viewer === 'public') {
+        // Only if this is still the session in use: a snapshot from a
+        // subscription that a login/logout has since replaced is just stale.
+        if (getAuthToken() === tokenAtStart) sessionLostRef.current?.();
+        return;
+      }
       // The server's per-year bill count, so a new bill's #number is right on
       // this screen at once even though it holds only today's bills.
       if (s.orderNoCounts) setOrderNoCounts(s.orderNoCounts);
@@ -621,10 +639,11 @@ function App() {
   // but pushes carry only open and today's bills — so those two panels fetch
   // the full history once and keep it current from the pushes (order-history.js).
   // Every other screen works from `orders` as pushed.
-  const reportOrders = useOrderHistory(
+  const { orders: reportOrders, status: historyStatus } = useOrderHistory(
     role === 'owner' || role === 'inventory',
     orders,
-    () => showToast('โหลดประวัติบิลย้อนหลังไม่สำเร็จ — รายงานแสดงเฉพาะบิลวันนี้ ระบบจะลองใหม่อัตโนมัติ', 6000)
+    () => showToast('โหลดประวัติบิลย้อนหลังไม่สำเร็จ — รายงานแสดงเฉพาะบิลวันนี้ ระบบจะลองใหม่อัตโนมัติ', 6000),
+    () => sessionLostRef.current?.()
   );
 
   // Land a signed-in session: route to the panel the server says this account
@@ -714,6 +733,9 @@ function App() {
     showToast('เซสชันหมดอายุ กรุณาเข้าสู่ระบบอีกครั้ง');
     setRole('login');
   };
+  useEffect(() => {
+    sessionLostRef.current = handleSessionExpired;
+  });
 
   // Called when a write did not land — the server refused it, or never answered
   // (status 0). The screen already shows the change, so say plainly that it is
@@ -996,6 +1018,7 @@ function App() {
               expenses={expenses}
               setExpenses={setExpenses}
               orders={reportOrders}
+              historyStatus={historyStatus}
               settings={settings}
               setSettings={setSettings}
               staff={staff}

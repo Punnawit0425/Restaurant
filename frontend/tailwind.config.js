@@ -128,19 +128,14 @@ export default {
             ink: 'var(--c-admin-expense-ink)',
           },
         },
-        // Trend-chart marks. Referenced through stroke-/fill- utilities rather
-        // than SVG attributes, because attributes can't hold a var().
+        // Trend-chart structure. Referenced through stroke-/fill- utilities
+        // rather than SVG attributes, because attributes can't hold a var().
+        // (The two bar colours, --c-chart-income / --c-chart-expense, reach the
+        // chart through its gradients instead.)
         chart: {
-          revenue: 'var(--c-chart-revenue)',
-          profit: 'var(--c-chart-profit)',
-          loss: 'var(--c-chart-loss)',
           grid: 'var(--c-chart-grid)',
           axis: 'var(--c-chart-axis)',
           zero: 'var(--c-chart-zero)',
-          cross: 'var(--c-chart-cross)',
-          // The ring drawn around the hover markers, so they stay legible
-          // where they cross a line. Matches the card behind the chart.
-          surface: 'var(--c-admin-card)',
         },
         // Solid "do it" buttons in the back-office and staff panels. Near-black
         // by day; inverting the grey ramp would have turned these near-white

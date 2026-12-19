@@ -46,6 +46,7 @@ function OwnerView({
   menuPresets,
   setMenuPresets,
   orders,
+  historyStatus,
   expenses,
   setExpenses,
   settings,
@@ -471,6 +472,7 @@ function OwnerView({
         return (
           <OwnerDashboard
             orders={orders}
+            historyStatus={historyStatus}
             expenses={expenses}
             menu={menu}
             menuPresets={menuPresets}

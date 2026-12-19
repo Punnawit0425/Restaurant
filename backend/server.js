@@ -543,6 +543,13 @@ function sanitizeState(s, session = null, ordersView = ordersViewOf(s)) {
   const { timeclock, ...rest } = s;
   return {
     ...rest,
+    // Who this snapshot was cut for: the account's role, or 'public'. A tab that
+    // holds a session token but is handed a 'public' snapshot has an expired (or
+    // deleted) session — most often an SSE stream that reconnected on its own
+    // with the token it opened with. Without this flag the tab could not tell,
+    // and would adopt the empty expenses/staff/payroll below as if the owner's
+    // book had been cleared: the dashboard then charted every day as profit.
+    viewer: account ? account.role : 'public',
     orders: account ? ordersView.orders : ordersView.publicOrders,
     orderNoCounts: ordersView.orderNoCounts,
     // Password material never leaves the server — not even for the owner.
