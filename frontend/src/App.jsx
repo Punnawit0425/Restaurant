@@ -795,7 +795,12 @@ function App() {
           so those two widen with the screen instead of leaving a 448px strip in
           the middle of a monitor. The diner's menu keeps the phone shape: it is
           reached by scanning a QR at the table, which is a phone by definition. */}
-      <div className={`flex flex-col flex-1 w-full mx-auto shadow-2xl relative overflow-hidden transition-all duration-500 min-h-screen text-ink ${isBackOffice ? 'ui-desktop-scale max-w-md lg:max-w-4xl xl:max-w-6xl' : 'max-w-md'} ${theme === 'day' ? 'surface-cozy' : 'bg-app border-x border-line'}`}>
+      {/* The diner's page scrolls the window, and its search box is pinned with
+          position: sticky — which any overflow-hidden/auto ancestor would
+          silently cancel. So for the customer the shell only clips sideways
+          (overflow-x-clip is not a scroll container) and <main> doesn't claim
+          vertical scrolling it never does anyway. */}
+      <div className={`flex flex-col flex-1 w-full mx-auto shadow-2xl relative ${role === 'customer' ? 'overflow-x-clip' : 'overflow-hidden'} transition-all duration-500 min-h-screen text-ink ${isBackOffice ? 'ui-desktop-scale max-w-md lg:max-w-4xl xl:max-w-6xl' : 'max-w-md'} ${theme === 'day' ? 'surface-cozy' : 'bg-app border-x border-line'}`}>
 
         {/* TOP NAVBAR */}
         <header className={`px-3.5 py-3 flex items-center justify-between gap-3 transition-colors duration-500 shadow-md text-header-ink ${theme === 'day' ? 'wood-grain' : 'border-b border-line bg-strip'}`}>
@@ -913,7 +918,7 @@ function App() {
         </header>
 
         {/* MAIN BODY LAYOUT */}
-        <main className={`flex-1 overflow-y-auto ${role === 'login' ? 'flex flex-col' : 'p-4 space-y-4'}`}>
+        <main className={`flex-1 ${role === 'customer' ? '' : 'overflow-y-auto'} ${role === 'login' ? 'flex flex-col' : 'p-4 space-y-4'}`}>
           {/* The front door for staff/owner. Shown regardless of menu load state
               — it doesn't need the menu, and the backend has to be up to log in
               anyway (a failure surfaces inline on the form). */}

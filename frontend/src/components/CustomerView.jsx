@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { ShoppingBag, ShoppingBasket, Trash2, X, Plus, Minus, CheckCircle, ArrowUp } from 'lucide-react';
+import { ShoppingBag, ShoppingBasket, Trash2, X, Plus, Minus, CheckCircle, ArrowUp, Search } from 'lucide-react';
 import { isDrinkItem, extrasFor, defaultChoices, choicesCost } from '../menu-groups';
 import { mergeOrder, itemRound, roundTimes, unservedItems, isDiscountItem, TAKEAWAY_TABLE } from '../orders';
 import { shiftNow } from '../shift';
+import { searchMenu } from '../menu-search';
 import { generateOrderNo } from '../invoice';
 import { resolveImageUrl, fetchStockAvailability } from '../api';
 
@@ -174,11 +175,89 @@ const filteredMenu = menu.filter(item => item.theme === theme || item.theme === 
     document.getElementById(anchorFor(group))?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
+  // ค้นหาเมนู — the same forgiving search the staff order tab uses (tone marks,
+  // spaces, word order and small typos don't matter; English names work too —
+  // see menu-search.js). It only looks at THIS shift's menu: a dish the diner
+  // can't order right now shouldn't come up just because they typed its name.
+  // While the box has text, the ranked results replace the browsing layout.
+  const [search, setSearch] = useState('');
+  const searching = search.trim() !== '';
+  const searchResults = useMemo(
+    () => (search.trim()
+      ? searchMenu(menu.filter(item => item.theme === theme || item.theme === 'both'), search)
+      : []),
+    [menu, theme, search]
+  );
+  // Starting a search from further down the page would leave the results
+  // (which sit at the top) out of sight, so the first keystroke goes back up.
+  const handleSearchChange = (value) => {
+    if (!searching && value.trim()) scrollToTop();
+    setSearch(value);
+  };
+
   // The line under a dish name: its protein/size choices, e.g. "หมู/ไก่/ทะเล".
   const subtitleOf = (dish) =>
     dish.options && dish.options.length
       ? dish.options.map(o => t(o.name, o.nameEn)).join('/')
       : dish.desc;
+
+  // One dish card — shared by the browsing list and the search results, so a
+  // dish looks and taps the same wherever the diner found it.
+  const renderDish = (dish) => {
+    const available = isAvailable(dish);
+    return (
+      <div
+        key={dish.id}
+        onClick={() => handleOpenDetail(dish)}
+        className={`rounded-3xl p-3.5 flex items-center gap-3.5 transition duration-300 bg-card hover:bg-card-hover ${available ? 'cursor-pointer active:scale-[0.99]' : 'opacity-55'} ${isDay ? 'shadow-[0_6px_20px_-8px_rgba(90,46,20,0.28)] hover:shadow-[0_10px_26px_-8px_rgba(90,46,20,0.35)]' : 'border border-line shadow-[0_6px_20px_-10px_rgba(0,0,0,0.8)]'}`}
+      >
+        {/* The emoji shows instantly as a placeholder; the photo is
+            layered over it and fades in only once decoded, so a slow
+            image never leaves a blank square. decoding="async" keeps
+            the paint off the main thread while scrolling. */}
+        <div className={`relative w-[88px] h-[88px] rounded-2xl flex-shrink-0 flex items-center justify-center text-4xl overflow-hidden ${isDay ? 'bg-gradient-to-b from-well to-well-2' : 'bg-well border border-line'}`}>
+          <span>{dish.emoji || '🍽️'}</span>
+          {dish.image && (
+            <img
+              src={resolveImageUrl(dish.image)}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              width={88}
+              height={88}
+              onLoad={(e) => { e.currentTarget.style.opacity = '1'; }}
+              className="absolute inset-0 w-full h-full object-cover opacity-0 transition-opacity duration-300"
+            />
+          )}
+        </div>
+
+        <div className="flex-1 min-w-0">
+          <h4 className="font-kanit font-bold text-[17px] leading-snug truncate text-title">
+            {t(dish.name, dish.nameEn)}
+          </h4>
+          {subtitleOf(dish) && (
+            <p className="text-sm truncate mt-0.5 text-ink-2">{subtitleOf(dish)}</p>
+          )}
+          <div className="mt-2 flex items-center gap-2">
+            <span className="font-kanit font-bold text-lg text-accent">
+              {dish.price}.-
+            </span>
+            {!available && (
+              <span className="text-[10px] text-red-600 bg-red-100 px-2 py-0.5 rounded-full font-semibold">
+                {t('หมดชั่วคราว', 'Sold out')}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {available && (
+          <span className="w-14 h-14 rounded-full flex-shrink-0 flex items-center justify-center shadow-md transition bg-add hover:bg-add-hover text-add-ink">
+            <ShoppingBasket className="w-6 h-6" />
+          </span>
+        )}
+      </div>
+    );
+  };
 
   // Cart operations
   const cartCount = cart.reduce((sum, item) => sum + item.qty, 0);
@@ -587,6 +666,69 @@ const filteredMenu = menu.filter(item => item.theme === theme || item.theme === 
         /* CUSTOMER MENU VIEW */
         <div className="space-y-4">
 
+          {/* ค้นหาเมนู — pinned under the header so it is one tap away from
+              anywhere in the menu. text-base (16px) on purpose: iOS Safari
+              zooms the whole page into any smaller input when it is tapped. */}
+          <div className="sticky top-0 z-20 -mx-4 -mt-4 px-4 pt-4 pb-2 bg-app">
+            <div className="relative">
+              <Search className="w-5 h-5 text-ink-3 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                inputMode="search"
+                enterKeyHint="search"
+                value={search}
+                onChange={e => handleSearchChange(e.target.value)}
+                // Enter just closes the keyboard: the results are already there.
+                onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                placeholder={t('ค้นหาเมนู เช่น ข้าวผัดกะเพรา', 'Search the menu, e.g. basil fried rice')}
+                aria-label={t('ค้นหาเมนู', 'Search the menu')}
+                className="w-full rounded-2xl border border-line bg-card text-ink placeholder:text-ink-3 py-3 pl-11 pr-11 text-base font-medium shadow-sm focus:outline-none focus:ring-2 focus:ring-amber-500 [&::-webkit-search-cancel-button]:hidden"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  aria-label={t('ล้างคำค้นหา', 'Clear search')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-ink-3 hover:bg-card-hover"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {searching ? (
+            /* SEARCH RESULTS — best match first, across every category of this
+               shift's menu. Sold-out dishes still show (greyed) so a diner
+               knows the dish exists rather than thinking the search missed it. */
+            <div className="space-y-3">
+              {searchResults.length > 0 ? (
+                <>
+                  <p className="text-xs font-semibold text-ink-2">
+                    {t(`พบ ${searchResults.length} รายการ`, `${searchResults.length} dish${searchResults.length > 1 ? 'es' : ''} found`)}
+                  </p>
+                  {searchResults.map(renderDish)}
+                </>
+              ) : (
+                <div className="text-center py-10 space-y-2">
+                  <span className="text-3xl">🔍</span>
+                  <p className="font-kanit font-bold text-base text-heading">{t('ไม่พบเมนูที่ค้นหา', 'No dishes found')}</p>
+                  <p className="text-xs text-ink-2 leading-relaxed">
+                    {t('ลองพิมพ์คำอื่น หรือหากต้องการสั่งอะไรนอกเหนือจากเมนู โปรดแจ้งพนักงาน 😊', 'Try another word — or just ask our staff for anything not on the menu 😊')}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setSearch('')}
+                    className="mt-2 rounded-xl border border-line bg-well px-4 py-2 text-xs font-extrabold text-link hover:bg-card-hover"
+                  >
+                    {t('ดูเมนูทั้งหมด', 'See the full menu')}
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+          <>
+
           {/* STOREFRONT CATEGORY CARDS — shortcuts, not filters: each scrolls to
               its part of the one menu below. A group with nothing in it this
               shift has nothing to scroll to, so its card is not shown. */}
@@ -668,65 +810,14 @@ const filteredMenu = menu.filter(item => item.theme === theme || item.theme === 
                   {t(section.category, section.categoryEn)}
                 </h2>
 
-                {section.items.map(dish => {
-                  const available = isAvailable(dish);
-                  return (
-                  <div
-                    key={dish.id}
-                    onClick={() => handleOpenDetail(dish)}
-                    className={`rounded-3xl p-3.5 flex items-center gap-3.5 transition duration-300 bg-card hover:bg-card-hover ${available ? 'cursor-pointer active:scale-[0.99]' : 'opacity-55'} ${isDay ? 'shadow-[0_6px_20px_-8px_rgba(90,46,20,0.28)] hover:shadow-[0_10px_26px_-8px_rgba(90,46,20,0.35)]' : 'border border-line shadow-[0_6px_20px_-10px_rgba(0,0,0,0.8)]'}`}
-                  >
-                    {/* The emoji shows instantly as a placeholder; the photo is
-                        layered over it and fades in only once decoded, so a slow
-                        image never leaves a blank square. decoding="async" keeps
-                        the paint off the main thread while scrolling. */}
-                    <div className={`relative w-[88px] h-[88px] rounded-2xl flex-shrink-0 flex items-center justify-center text-4xl overflow-hidden ${isDay ? 'bg-gradient-to-b from-well to-well-2' : 'bg-well border border-line'}`}>
-                      <span>{dish.emoji || '🍽️'}</span>
-                      {dish.image && (
-                        <img
-                          src={resolveImageUrl(dish.image)}
-                          alt=""
-                          loading="lazy"
-                          decoding="async"
-                          width={88}
-                          height={88}
-                          onLoad={(e) => { e.currentTarget.style.opacity = '1'; }}
-                          className="absolute inset-0 w-full h-full object-cover opacity-0 transition-opacity duration-300"
-                        />
-                      )}
-                    </div>
-
-                    <div className="flex-1 min-w-0">
-                      <h4 className="font-kanit font-bold text-[17px] leading-snug truncate text-title">
-                        {t(dish.name, dish.nameEn)}
-                      </h4>
-                      {subtitleOf(dish) && (
-                        <p className="text-sm truncate mt-0.5 text-ink-2">{subtitleOf(dish)}</p>
-                      )}
-                      <div className="mt-2 flex items-center gap-2">
-                        <span className="font-kanit font-bold text-lg text-accent">
-                          {dish.price}.-
-                        </span>
-                        {!available && (
-                          <span className="text-[10px] text-red-600 bg-red-100 px-2 py-0.5 rounded-full font-semibold">
-                            {t('หมดชั่วคราว', 'Sold out')}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    {available && (
-                      <span className="w-14 h-14 rounded-full flex-shrink-0 flex items-center justify-center shadow-md transition bg-add hover:bg-add-hover text-add-ink">
-                        <ShoppingBasket className="w-6 h-6" />
-                      </span>
-                    )}
-                  </div>
-                  );
-                })}
+                {section.items.map(renderDish)}
               </div>
             ))
           ) : (
             <div className="text-center py-10 text-xs font-medium text-ink-3">{t('ยังไม่มีรายการเมนูในหมวดนี้', 'No items in this category yet')}</div>
+          )}
+
+          </>
           )}
 
         </div>
