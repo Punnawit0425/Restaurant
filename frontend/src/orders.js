@@ -544,7 +544,7 @@ export function absorbBill(prev, sourceId, destId) {
   // discount, and the surviving bill's is the one already printed against the
   // number the group is being asked to pay.
   const discount = billDiscount(dest) || billDiscount(source);
-  const settled = discount ? withDiscount(merged, discount.percent, discount.by) : merged;
+  const settled = discount ? withDiscount(merged, discountSpec(discount), discount.by) : merged;
 
   return prev.filter(o => o.id !== sourceId).map(o => (o.id === destId ? settled : o));
 }
@@ -634,6 +634,6 @@ export function mergeOrder(prev, newOrder) {
     note: [existing.note, newOrder.note].filter(Boolean).join(' | '),
   };
   const next = [...prev];
-  next[idx] = discount ? withDiscount(merged, discount.percent, discount.by) : merged;
+  next[idx] = discount ? withDiscount(merged, discountSpec(discount), discount.by) : merged;
   return next;
 }

@@ -70,27 +70,6 @@ Each person sees exactly one panel — there is no in-app switcher:
   it named is kept in `sessionStorage` instead: a reload stays in the session,
   closing the tab ends it (`frontend/src/customer-session.js`).
 
-### ไอดีพนักงาน — a 4-digit PIN per person
-
-Separate from the login password. The owner sets it when creating the account
-(จัดการสิทธิ์พนักงาน) and it must be unique across the shop. It opens no screen;
-it signs an **action** with the name of whoever is standing at the till:
-
-- **พิมพ์บิล** asks for it every single time, including พิมพ์ซ้ำ, and the name it
-  resolves to is what gets printed on the slip (`พนักงาน: …`) and kept on the
-  order as `printedBy` — so a bill cannot be printed under someone else's name.
-- **ส่วนลด** (the 🎟️ button beside แก้ไขบิล on the board) asks for it before the
-  discount is applied, and records who authorised it on the bill line itself.
-
-Codes are scrypt-hashed like passwords, never sent to a browser, and only ever
-checked by `POST /api/staff/verify-pin` — the staff panel is not even given the
-staff list, so one device cannot look up a colleague's code. Wrong codes are
-rate-limited per IP.
-
-**Upgrading an existing shop:** nobody has a PIN until the owner sets one, and
-พิมพ์บิล is blocked until they do (the till says so in as many words). Set them
-in ตั้งค่า → จัดการสิทธิ์พนักงาน before the next service.
-
 ### ส่วนลด (%) as a bill line
 
 A discount is not a field on the order — it is a line at the end of the items
@@ -122,7 +101,12 @@ Login accounts carry a `role` (`owner` | `staff`) and a `shop` (`day` |
 `night`). `POST /api/login` returns both so the frontend routes straight to the
 right panel.
 
-### Test accounts (all password `1234`)
+### Test accounts (local testing only, all password `1234`)
+
+> ⚠️ **For local testing only.** These accounts come from `backend/seed.js` and
+> are public. Never use these passwords on a live site. If a new production
+> install starts from the seed data, change every starter password before
+> anyone uses it.
 
 | Username | Role  | Shop  | Lands on            |
 | -------- | ----- | ----- | ------------------- |
